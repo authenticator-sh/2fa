@@ -54,10 +54,15 @@ report that one is already broken is exactly the kind of report we want:
   request is to our own `/api/time`, which sends nothing about the caller. Any
   script on that page that could read `location.hash` is a vulnerability.
 - **The fragment leaves the address bar immediately.** It is moved into
-  `sessionStorage` (tab-scoped, not synced) before anything else happens, so it
-  is not carried into synced browsing history. One slot per link, named by a
-  random id kept in that history entry's state, so several links opened in one
-  tab do not read each other.
+  `sessionStorage` (tab-scoped, not synced) before anything else happens, so
+  the codes are not left on screen in the address bar. This does not keep the
+  link out of browser history: the browser records the address it opened,
+  fragment included, before any script on the page runs, and a synced profile
+  carries that history to its other devices. A link without a password can
+  therefore be read back from the recipient's history for as long as its codes
+  last (an hour at most); for anything sensitive, set a password. One slot per
+  link, named by a random id kept in that history entry's state, so several
+  links opened in one tab do not read each other.
 - **A password is a second factor, not a second lock.** With one, the
   decryption key is derived from the password together with random bytes
   carried in the link (PBKDF2-HMAC-SHA256, 600 000 iterations); neither the
