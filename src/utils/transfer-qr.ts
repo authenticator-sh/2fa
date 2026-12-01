@@ -166,23 +166,53 @@ export function buildTransferCodes(accounts: Account[], batchId = randomBatchId(
   }));
 
   for (const account of singles) {
-    const { period, digits } = totpParams(account);
-    codes.push({
-      kind: 'single',
-      text: buildOTPAuthURL({
-        name: account.name,
-        issuer: account.issuer,
-        secret: account.secret,
-        algorithm: readAlgorithm(account.algorithm) ?? 'SHA1',
-        digits,
-        period,
-        ...(isSteamAccount(account) ? { type: 'steam' as const } : {}),
-      }),
-      accounts: [account],
-    });
+    codes.push({ kind: 'single', text: accountLink(account), accounts: [account] });
   }
 
   return { codes, skipped };
+}
+
+/** One account as the otpauth:// link a service's own QR code holds. */
+function accountLink(account: Account): string {
+  const { period, digits } = totpParams(account);
+  return buildOTPAuthURL({
+    name: account.name,
+    issuer: account.issuer,
+    secret: account.secret,
+    algorithm: readAlgorithm(account.algorithm) ?? 'SHA1',
+    digits,
+    period,
+    ...(isSteamAccount(account) ? { type: 'steam' as const } : {}),
+  });
+}
+
+/**
+ * One account's own QR code, for adding it to another authenticator for good
+ * (AccountQrModal).
+ *
+ * Always the otpauth:// link, never the batch format: this is the code the
+ * service showed once, and every authenticator reads it — password managers
+ * and hardware-key apps included, which do not read Google Authenticator's
+ * export. Null when the secret cannot be read: there is nothing to show.
+ */
+export function buildAccountCode(account: Account): TransferCode | null {
+  if (!isUsableSecret(account.secret)) return null;
+  return { kind: 'single', text: accountLink(account), accounts: [account] };
+}
+
+/**
+ * What about an account another app may not honour, for the note under its
+ * QR code. The code carries it all either way.
+ *
+ * `steam`: only apps that make Steam Guard codes can take it. `settings`: a
+ * period, a length or an algorithm other than 30 seconds, 6 digits and SHA1 —
+ * some apps read only the key and show codes the site refuses.
+ */
+export function accountOddity(account: Account): 'steam' | 'settings' | null {
+  if (isSteamAccount(account)) return 'steam';
+  const { period, digits } = totpParams(account);
+  const algorithm = readAlgorithm(account.algorithm) ?? 'SHA1';
+  return period !== 30 || digits !== 6 || algorithm !== 'SHA1' ? 'settings' : null;
 }
 
 /** Google Authenticator writes a random 32-bit id shared by every code of one export. */

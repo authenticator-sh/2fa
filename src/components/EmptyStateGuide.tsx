@@ -3,6 +3,7 @@ import { ArrowLeftRight, Camera, ChevronDown, ChevronRight, Chrome, HelpCircle, 
 import { createT, type Language, type TranslationKey } from '@/utils/i18n';
 import { reportAddStep, reportOnboardPick } from '@/billing/onboarding';
 import { useHostRow } from '@/utils/host-row';
+import { useCameraPresence } from '@/utils/camera-presence';
 
 /**
  * First-run guidance.
@@ -86,6 +87,13 @@ export interface GuidePath extends GuideRow {
    * code shows a key instead, and the steps saying so are folded away.
    */
   keyInstead?: boolean;
+  /**
+   * The last of the primary steps points a camera, and the first of the folded
+   * ones is the same step done with a picture. On a computer with no camera
+   * (utils/camera-presence.ts) the second takes the place of the first, so the
+   * steps do not end in an instruction that cannot be followed.
+   */
+  pictureInstead?: boolean;
 }
 
 /**
@@ -100,7 +108,7 @@ const PATHS: Array<GuideRow | GuidePath> = [
   // A QR code, not a camera: the code this branch is about is on the screen
   // the popup was opened over, and nothing in the branch needs a camera.
   { id: 'new', icon: QrCode, tone: 'green', label: 'onboarding.new.label', sub: 'onboarding.new.sub', steps: 'onboarding.new.steps', more: 'onboarding.new.more', primary: 3, action: 'screen', keyInstead: true },
-  { id: 'ga', icon: Smartphone, tone: 'blue', label: 'onboarding.ga.label', sub: 'onboarding.ga.sub', steps: 'onboarding.ga.steps', more: 'onboarding.ga.more', primary: 4, action: 'camera' },
+  { id: 'ga', icon: Smartphone, tone: 'blue', label: 'onboarding.ga.label', sub: 'onboarding.ga.sub', steps: 'onboarding.ga.steps', more: 'onboarding.ga.more', primary: 4, action: 'camera', pictureInstead: true },
   // No steps: the form is the whole instruction, and it carries its own "where
   // to find your secret key". This used to be the third step of the backup
   // branch, and uninstall answers said manual entry could not be found.
@@ -172,6 +180,7 @@ export function EmptyStateGuide({
   const rows = useRef<Partial<Record<PathId, HTMLButtonElement | null>>>({});
   const cameFrom = useRef<PathId | null>(null);
   const hostRow = useHostRow();
+  const noCamera = useCameraPresence() === 'none';
 
   // Back lands on the row that was opened, not on <body>: the row is gone
   // while its steps are up, so there is nothing for the browser to return to.
@@ -352,10 +361,10 @@ export function EmptyStateGuide({
         void reportAddStep('guide', `${openPath.id}_key`);
         onEnterKey();
       }}
-      // Offered up front, before the camera is tried: the browser says nothing
-      // reliable about whether there is one until it has been asked (the list
-      // of devices is one blank entry with and without a camera), so the way
-      // for a computer without one is a button, not a guess.
+      // Offered up front, before the camera is tried, on every computer: a
+      // camera that is there can still be blocked, taken by a call, or pointed
+      // at the ceiling. Where the browser lists no camera at all it leads, and
+      // the camera's button steps back (noCamera below).
       // Not on the iPhone's "on my computer" row: the code is on a computer's
       // screen in front of the phone, and a screenshot cannot be taken of it.
       onImage={
@@ -366,6 +375,7 @@ export function EmptyStateGuide({
             }
           : undefined
       }
+      noCamera={noCamera}
       onBack={onBack}
     />
   );
@@ -378,13 +388,27 @@ interface GuideStepsProps {
   onPasteLinks: () => void;
   onEnterKey: () => void;
   onImage?: () => void;
+  /** The browser lists no camera on this computer. */
+  noCamera: boolean;
   onBack: () => void;
   canScanPage: boolean;
 }
 
-function GuideSteps({ path, language, onAction, onPasteLinks, onEnterKey, onImage, onBack, canScanPage }: GuideStepsProps) {
+function GuideSteps({ path, language, onAction, onPasteLinks, onEnterKey, onImage, noCamera, onBack, canScanPage }: GuideStepsProps) {
   const t = createT(language);
   const [showMore, setShowMore] = useState(false);
+
+  // The picture leads where there is no camera to point: its button is the
+  // filled one, and its step stands where the camera's did. The camera's
+  // button stays — the answer can be wrong (a webcam about to be plugged in, a
+  // camera the system hides), and then it is one click away, not gone.
+  const pictureFirst = noCamera && Boolean(onImage);
+  const told = useRef(false);
+  useEffect(() => {
+    if (!pictureFirst || told.current) return;
+    told.current = true;
+    void reportAddStep('guide', `${path.id}_nocam`);
+  }, [pictureFirst, path.id]);
 
   // The same refusal the first-run button was hidden for: this branch's own
   // scan, on a tab that cannot be scanned, could only end in an error.
@@ -403,8 +427,9 @@ function GuideSteps({ path, language, onAction, onPasteLinks, onEnterKey, onImag
   // Positional, and safe to be: every translation is the same string with the
   // same number of lines, and a short one just leaves the fold empty.
   const cut = Math.min(path.primary, steps.length);
-  const main = steps.slice(0, cut);
-  const extra = steps.slice(cut);
+  const swap = pictureFirst && path.pictureInstead && steps.length > cut;
+  const main = swap ? [...steps.slice(0, cut - 1), steps[cut]] : steps.slice(0, cut);
+  const extra = swap ? steps.slice(cut + 1) : steps.slice(cut);
 
   // 14px, the size Settings is read at. These are instructions followed with a
   // phone in the other hand, and at 12px they were the smallest text in the app
@@ -490,7 +515,11 @@ function GuideSteps({ path, language, onAction, onPasteLinks, onEnterKey, onImag
         {onImage && (
           <button
             onClick={onImage}
-            className="flex w-full items-center justify-center gap-2 rounded-lg border border-accent-600 bg-white px-3 py-2.5 text-sm font-medium text-accent-600 transition-colors hover:bg-blue-50 dark:border-accent-400 dark:bg-dark-800 dark:text-accent-400 dark:hover:bg-dark-700"
+            className={
+              pictureFirst
+                ? 'flex w-full items-center justify-center gap-2 rounded-lg bg-accent-600 px-3 py-2.5 text-sm font-medium text-white transition-colors hover:bg-accent-700'
+                : 'flex w-full items-center justify-center gap-2 rounded-lg border border-accent-600 bg-white px-3 py-2.5 text-sm font-medium text-accent-600 transition-colors hover:bg-blue-50 dark:border-accent-400 dark:bg-dark-800 dark:text-accent-400 dark:hover:bg-dark-700'
+            }
           >
             <ImagePlus size={16} className="shrink-0" />
             {t('onboarding.ga.noCamera')}
@@ -509,7 +538,11 @@ function GuideSteps({ path, language, onAction, onPasteLinks, onEnterKey, onImag
           {!noScanHere && (
             <button
               onClick={onAction}
-              className="flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg bg-accent-600 px-3 py-2.5 text-sm font-medium text-white transition-colors hover:bg-accent-700"
+              className={
+                pictureFirst
+                  ? 'flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-100 dark:border-dark-500 dark:bg-dark-800 dark:text-gray-200 dark:hover:bg-dark-700'
+                  : 'flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg bg-accent-600 px-3 py-2.5 text-sm font-medium text-white transition-colors hover:bg-accent-700'
+              }
             >
               {onImage && <Camera size={16} className="shrink-0" />}
               {t(actionLabel)}

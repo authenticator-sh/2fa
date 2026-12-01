@@ -1,5 +1,5 @@
 import { useCallback, useState, useMemo, useRef, useEffect } from 'react';
-import { Camera, Keyboard, Plus, Settings, AlertTriangle, HelpCircle, Moon, Sun, Sparkles, ArrowLeft, Copy, Pin, PinOff, FolderInput, CheckSquare, Share2, Pencil, Trash2, X, ChevronDown, Globe } from 'lucide-react';
+import { Camera, Keyboard, Plus, Settings, AlertTriangle, HelpCircle, Moon, Sun, Sparkles, ArrowLeft, Copy, Pin, PinOff, FolderInput, CheckSquare, Share2, Pencil, Trash2, X, ChevronDown, Globe, Smartphone, QrCode } from 'lucide-react';
 import { ContextMenu, SEPARATOR, type MenuEntry } from '@/components/ContextMenu';
 import { useAccounts } from '@/hooks/useAccounts';
 import { useVault } from '@/hooks/useVault';
@@ -12,12 +12,14 @@ import { importURIList, looksLikeURIList } from '@/utils/uri-import';
 import { accountLabel } from '@/utils/account-label';
 import { EditAccountModal } from '@/components/EditAccountModal';
 import { ShareModal } from '@/components/ShareModal';
+import { AccountQrModal } from '@/components/AccountQrModal';
 import { BackupReminder } from '@/components/BackupReminder';
 import { UpdateModal } from '@/components/UpdateModal';
 import { ReviewPrompt } from '@/components/ReviewPrompt';
 import { Logo } from '@/components/Logo';
 import { SettingToggle } from '@/components/SettingToggle';
-import { SettingRow, SettingsSection, settingsButton } from '@/components/SettingsSection';
+import { SettingRow, SettingsSection, settingsButton, SettingSelect } from '@/components/SettingsSection';
+import { SettingsPanel, SettingsTabs } from '@/components/SettingsTabs';
 import { LockScreen } from '@/components/LockScreen';
 import { VaultPrompt } from '@/components/VaultPrompt';
 import { VaultSettings } from '@/components/VaultSettings';
@@ -27,7 +29,8 @@ import { AccountsUnavailable } from '@/components/AccountsUnavailable';
 import { RestoreBackups, RestoreOffer } from '@/components/RestoreBackups';
 import { CloudBackupSettings } from '@/components/CloudBackupSettings';
 import { CloudSyncIndicator } from '@/components/CloudSyncIndicator';
-import { ServerBanner } from '@/components/ServerBanner';
+import { ServerBanner, useServerBannersReady } from '@/components/ServerBanner';
+import { TransferModal } from '@/components/TransferModal';
 import { NotificationBell } from '@/components/NotificationBell';
 import { GroupFilter } from '@/components/GroupFilter';
 import { SupportFooter } from '@/components/SupportFooter';
@@ -41,7 +44,7 @@ import {
   watchClock,
   type ClockStatus,
 } from '@/utils/time-sync';
-import { applyDocumentLanguage, createT, loadLanguage, resolveLanguage, type Language } from '@/utils/i18n';
+import { applyDocumentLanguage, createT, languages, loadLanguage, resolveLanguage, type Language } from '@/utils/i18n';
 import { settingsFromChanges } from '@/utils/settings-watch';
 import { appearanceClass, cachedAppearance, readUiStyle, rememberAppearance, UI_STYLE_KEY, type UiStyle } from '@/utils/appearance';
 import {
@@ -115,6 +118,13 @@ import type { Account } from '@/types';
 // Straight to the Web Store review form: authenticator.sh/rate is a landing
 // page, and every extra hop between the prompt and the review box costs
 // reviews.
+/**
+ * At most this long after the accounts load, the list stops waiting for the
+ * backup reminder and the password offer to be decided (see noticesDecided).
+ * Both are a storage read or two — milliseconds.
+ */
+const NOTICE_WAIT_MS = 400;
+
 const REVIEW_URL = 'https://chromewebstore.google.com/detail/2fa/ebhcbenbgjmaebpgbldimndmfomjmphd/reviews';
 
 /**
@@ -157,11 +167,16 @@ const LAUNCH_SITE = (() => {
   }
 })();
 
+/** Settings' tabs, in the order they stand. The first is the one the gear opens. */
+const SETTINGS_TABS = ['general', 'security', 'backup', 'browser'] as const;
+type SettingsTabId = (typeof SETTINGS_TABS)[number];
+
 function App() {
   const vault = useVault();
   const {
     accounts,
     loading,
+    loaded: accountsLoaded,
     error,
     heldCount,
     addAccount,
@@ -191,6 +206,11 @@ function App() {
   /** Opened by the welcome page, not by a click on the icon: no activeTab, so no capture of the tab. */
   const [openedBySiteState, setOpenedBySiteState] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  // Which of Settings' tabs is up. Kept while the popup is open, so a look at
+  // the list and back returns to the tab you were on; a way in that is about
+  // one thing (the header's cloud, the backup reminder) names its tab.
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
+  const settingsScrollRef = useRef<HTMLDivElement>(null);
   // Which branch of the first-run guide is open. Lives here, not in the guide,
   // because the header names it and holds the way back, as it does for Settings.
   const [openGuidePath, setOpenGuidePath] = useState<GuidePath | null>(null);
@@ -207,10 +227,20 @@ function App() {
   const [uiStyle, setUiStyle] = useState<UiStyle>(() => cachedAppearance().style);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [sharingAccount, setSharingAccount] = useState<Account | null>(null);
+  /** The account whose own QR code is on screen (AccountQrModal). */
+  const [qrAccount, setQrAccount] = useState<Account | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [showBackupReminder, setShowBackupReminder] = useState(false);
   const [showVaultPrompt, setShowVaultPrompt] = useState(false);
+  // For how many accounts each of the two notices over the list was last
+  // decided, either way — a decision made for the empty list the page starts
+  // with says nothing about the real one. See noticesSettled.
+  const [backupReminderDecidedFor, setBackupReminderDecidedFor] = useState<number | null>(null);
+  const [vaultPromptDecidedFor, setVaultPromptDecidedFor] = useState<number | null>(null);
+  const [noticesSettled, setNoticesSettled] = useState(false);
   const [showVaultSetup, setShowVaultSetup] = useState(false);
+  /** Move to phone, opened by the server's iPhone banner (Settings opens its own, from Backup). */
+  const [showTransfer, setShowTransfer] = useState(false);
   const [suggestionsOn, setSuggestionsOn] = useState(true);
   const [siteWarnOn, setSiteWarnOn] = useState(true);
   const [quickFillOn, setQuickFillOn] = useState(true);
@@ -635,6 +665,23 @@ function App() {
 
   const t = createT(language);
 
+  // Security and Browser carry the names their sections already had, so the
+  // section under each drops its own title (SettingsTabLabel) and the Mac
+  // app's renaming of the browser section renames the tab with it.
+  const settingsTabLabel: Record<SettingsTabId, string> = {
+    general: t('settings.tabGeneral'),
+    security: t('settings.sectionSecurity'),
+    backup: t('settings.tabBackup'),
+    browser: t('settings.sectionBrowser'),
+  };
+  const settingsTabs = SETTINGS_TABS.map(id => ({ id, label: settingsTabLabel[id] }));
+
+  // Each tab starts at its top: the panels share one scroller, and a tab
+  // opened halfway down another's length shows its middle.
+  useEffect(() => {
+    if (settingsScrollRef.current) settingsScrollRef.current.scrollTop = 0;
+  }, [settingsTab]);
+
   // A quick fill that stopped at the lock screen goes into the page once the
   // list is readable, instead of leaving the user to copy and paste it.
   useFinishQuickFill(accounts, vault.enabled !== null && !(vault.enabled && vault.locked) && !loading, t);
@@ -672,8 +719,15 @@ function App() {
   // is the one on screen. See handleDrop for why it is also off while filtered.
   const canReorder = !isFiltered && sortOrder === 'manual';
 
+  // The list goes up with the banner over it, not a moment before it: a banner
+  // that came in afterwards pushed the codes down under a reaching cursor
+  // (ServerBanner). The wait is milliseconds, and capped.
+  const bannersReady = useServerBannersReady();
+  /** The accounts are read and on hand: not before the vault state is known, nor behind the lock screen. */
+  const accountsReadable = accountsLoaded && !loading;
+  // And with the backup reminder and the password offer decided (noticesSettled).
   const listView = chooseListView({
-    loading,
+    loading: loading || !bannersReady || (accountsReadable && !noticesSettled),
     total: accounts.length,
     shown: filteredAccounts.length,
     failed: Boolean(error),
@@ -1309,6 +1363,11 @@ function App() {
     if (valid && !isSteamAccount(account)) {
       entries.push({ label: t('share.title'), icon: Share2, onSelect: () => { close(); setSharingAccount(account); } });
     }
+    // The account's own QR code, for another authenticator (AccountQrModal).
+    // Steam too: our phone app reads it, as do the others that know Steam.
+    if (valid) {
+      entries.push({ label: t('transfer.oneButton'), icon: QrCode, onSelect: () => { close(); setQrAccount(account); } });
+    }
     entries.push(
       { label: t('edit.title'), icon: Pencil, onSelect: () => { close(); setEditingAccount(account); } },
       {
@@ -1568,8 +1627,18 @@ function App() {
   // A confirmation counts too. It is drawn over everything, but the page under
   // it stayed live: Tab walked out of "Delete account?" into the list behind
   // it, and a screen reader could read and press the rows it was covering.
+  // "Add to phone" from a banner too (1.16.4): left out, keys typed in it went
+  // to the hidden search box behind, and the list stayed reachable by Tab.
   const overlayOpen = Boolean(
-    showAddModal || editingAccount || sharingAccount || showVaultSetup || whatsNewVersion || dialogOpen || paywallOpen
+    showAddModal ||
+      editingAccount ||
+      sharingAccount ||
+      qrAccount ||
+      showVaultSetup ||
+      whatsNewVersion ||
+      dialogOpen ||
+      paywallOpen ||
+      showTransfer
   );
   /** A right-click menu or the selection bar's list is open — it has the keys. */
   const menuOpen = cardMenu !== null || selectionMenu !== null;
@@ -1598,6 +1667,10 @@ function App() {
     if (vault.enabled === true && vault.locked) {
       setEditingAccount(null);
       setSharingAccount(null);
+      // Add to phone shows every secret as QR codes: it goes with the lock too.
+      setShowTransfer(false);
+      // As does one account's QR code.
+      setQrAccount(null);
       setSelection(null);
       setCardMenu(null);
       setSelectionMenu(null);
@@ -1621,16 +1694,19 @@ function App() {
       account !== null && !accounts.some(existing => existing.id === account.id);
     const goneEditing = gone(editingAccount);
     const goneSharing = gone(sharingAccount);
-    if (!goneEditing && !goneSharing) return;
+    // Its QR code too: a code on screen for an account that is no longer here.
+    const goneQr = gone(qrAccount);
+    if (!goneEditing && !goneSharing && !goneQr) return;
 
-    const id = (goneEditing ? editingAccount : sharingAccount)!.id;
+    const id = (goneEditing ? editingAccount : goneSharing ? sharingAccount : qrAccount)!.id;
     if (goneEditing) setEditingAccount(null);
     if (goneSharing) setSharingAccount(null);
+    if (goneQr) setQrAccount(null);
     if (goneAccountRef.current !== id) toast('info', t('accounts.notFound'));
     goneAccountRef.current = id;
     // `t` is rebuilt every render; the language changing is no reason to re-check.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accounts, loading, error, vaultHidingAccounts, editingAccount, sharingAccount]);
+  }, [accounts, loading, error, vaultHidingAccounts, editingAccount, sharingAccount, qrAccount]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1721,9 +1797,19 @@ function App() {
 
   // Check if backup reminder should be shown
   useEffect(() => {
-    if (!loading && accounts.length > 0) {
-      shouldShowBackupReminder(accounts.length).then(setShowBackupReminder);
+    if (loading) return;
+    const count = accounts.length;
+    if (count === 0) {
+      setBackupReminderDecidedFor(0);
+      return;
     }
+    shouldShowBackupReminder(count).then(
+      show => {
+        setShowBackupReminder(show);
+        setBackupReminderDecidedFor(count);
+      },
+      () => setBackupReminderDecidedFor(count)
+    );
   }, [loading, accounts.length]);
 
   // Offer the password vault once there are enough accounts to be worth
@@ -1751,8 +1837,36 @@ function App() {
   }, [hostSetupRequests]);
   useEffect(() => {
     if (loading || vault.enabled === null) return;
-    shouldShowVaultPrompt(accounts.length, offersVault, hostVault?.minAccounts).then(setShowVaultPrompt);
+    const count = accounts.length;
+    shouldShowVaultPrompt(count, offersVault, hostVault?.minAccounts).then(
+      show => {
+        setShowVaultPrompt(show);
+        setVaultPromptDecidedFor(count);
+      },
+      () => setVaultPromptDecidedFor(count)
+    );
   }, [loading, accounts.length, vault.enabled, offersVault, hostVault?.minAccounts]);
+
+  // The first time this page shows the accounts, it does so with the backup
+  // reminder and the password offer already decided. Until 1.16.4 the banner
+  // over the list stood on the list's first frame — counted as a view — and
+  // was taken down a few milliseconds later when either turned out to be due,
+  // the codes jumping twice (audit 2026-11-25: 8 openings in 8). Latched: once
+  // the list is up, a change in the count (an account added) must not put a
+  // spinner in its place. Capped like the banners' own wait, so a storage read
+  // that hangs costs the flash, never the list.
+  useEffect(() => {
+    if (noticesSettled || !accountsReadable) return;
+    const count = accounts.length;
+    // Nothing for a banner to stand over; the first account added later must
+    // not bring a spinner either.
+    if (count === 0 || (backupReminderDecidedFor === count && vaultPromptDecidedFor === count)) {
+      setNoticesSettled(true);
+      return;
+    }
+    const timer = setTimeout(() => setNoticesSettled(true), NOTICE_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [noticesSettled, accountsReadable, accounts.length, backupReminderDecidedFor, vaultPromptDecidedFor]);
 
   // The vault offer is the notice up top that gives way to all the others — an
   // error, the clock warning, the backup reminder — so
@@ -1846,6 +1960,7 @@ function App() {
   // silently writing the plain one would undo the vault for anyone who enabled it.
   /** The header's cloud: Settings, scrolled to cloud backup. */
   const openCloudBackup = () => {
+    setSettingsTab('backup');
     setShowSettings(true);
     // After the panel has rendered: it is not in the page until then.
     requestAnimationFrame(() =>
@@ -1854,6 +1969,8 @@ function App() {
   };
 
   const handleBackupFromReminder = () => {
+    // Export is the first thing on that tab.
+    setSettingsTab('backup');
     setShowSettings(true);
     setShowBackupReminder(false);
   };
@@ -1999,7 +2116,7 @@ function App() {
   const behindOverlay = (overlayOpen ? { inert: '' } : {}) as { inert?: string };
 
   return (
-    <div style={rootSizeStyle(HOST, popupSize)} className={`overflow-hidden flex flex-col ${rootTheme}`}>
+    <div style={rootSizeStyle(HOST, popupSize, showSettings)} className={`overflow-hidden flex flex-col ${rootTheme}`}>
       <div data-ui="app-column" className="flex-1 flex flex-col bg-white dark:bg-dark-900 overflow-hidden">
       {/* display:contents, so this changes nothing about the layout and only
           carries `inert` for everything a full-screen view covers. It has to
@@ -2010,7 +2127,8 @@ function App() {
       {/* Header */}
       {/* With the chips up, the header's own bottom padding stacks on the strip's
           top padding — trimmed so search and chips read as one block. */}
-      <div data-ui="header" className={`flex-shrink-0 bg-white dark:bg-dark-900 p-4 ${showGroupFilter ? 'pb-2' : 'border-b border-gray-200 dark:border-dark-700'}`}>
+      {/* Settings' tabs do the same from below: the rule goes under them. */}
+      <div data-ui="header" className={`flex-shrink-0 bg-white dark:bg-dark-900 p-4 ${showGroupFilter || showSettings ? 'pb-2' : 'border-b border-gray-200 dark:border-dark-700'}`}>
         <div className="flex items-center justify-between">
           {/* min-w-0 + truncate + flex-shrink-0, all three: nothing here could
               shrink and nothing could ellipsize, so a long title pushed the icon
@@ -2216,256 +2334,318 @@ function App() {
           sharing one scroll made the popup read as a single long page. */}
       {showSettings && (
         <div className="flex-1 flex flex-col min-h-0 bg-gray-50 dark:bg-dark-800">
-          {/* Sections run from what protects the codes, through what keeps them,
-              to how they look and where they show up — and every one is built
-              from the same parts (see SettingsSection). A new setting goes into
-              the section it belongs to, not onto the end. */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-5">
-            {/* Above everything, when the server's banner stands here (ServerBanner). */}
-            <ServerBanner language={language} place="settings" offersVault={offersVaultBanner} hasAccounts={accounts.length > 0} onVault={() => setShowVaultSetup(true)} />
-
-            {/* First, and only when there is something to say (see ProSettings). */}
-            <ProSettings language={language} />
-
-            <VaultSettingsView
+          {/* Four tabs, and the sections sorted into them (SettingsTabs). The
+              sections are the ones the screen had as a single column, each
+              built from the same parts (see SettingsSection). A new setting
+              goes into the section it belongs to, not onto the end, and a new
+              section into the tab it belongs to, not into a fifth tab. */}
+          <SettingsTabs label={t('header.settings')} idBase="settings" tabs={settingsTabs} value={settingsTab} onChange={setSettingsTab} />
+          <div ref={settingsScrollRef} className="flex-1 overflow-y-auto p-4 space-y-5">
+            {/* Above the tab's own sections, whichever tab is up, when the
+                server's banner stands here (ServerBanner). Outside the panels:
+                inside one it would be shown, and counted as shown, once per tab. */}
+            <ServerBanner
               language={language}
-              enabled={vault.enabled === true}
-              autoLockMinutes={vault.autoLockMinutes}
-              onEnableClick={() => setShowVaultSetup(true)}
-              onChanged={() => {
-                vault.refresh();
-                reload();
-              }}
-              onLock={() => vault.lock()}
-              onAutoLockChange={vault.setAutoLockMinutes}
+              place="settings"
+              offersVault={offersVaultBanner}
+              hasAccounts={accounts.length > 0}
+              onVault={() => setShowVaultSetup(true)}
+              onPhone={() => setShowTransfer(true)}
             />
 
-            <SettingsSection title={t('settings.backupRestore')}>
-              <div className="p-3">
-                <ExportImport onImportComplete={reload} onExportComplete={() => setShowBackupReminder(false)} language={language} />
-              </div>
+            {/* What the gear opens on, and it is the extension itself: its
+                language, how it looks, what the list shows, the window it opens
+                in, the clock. The Pro card leads it when there is something to
+                say — it led the whole screen before. */}
+            <SettingsPanel idBase="settings" id="general" label={settingsTabLabel.general} active={settingsTab === 'general'}>
+              {/* First, and only when there is something to say (see ProSettings). */}
+              <ProSettings language={language} />
 
-              {/* Always here, whatever state the list is in: the copies are most
-                  useful to someone who knew about them before they needed them. */}
-              <RestoreBackups backups={backups} language={language} onRestored={handleRestored} />
-              <div id="cloud-backup" className="scroll-mt-2">
-                <CloudBackupSettings language={language} onRestored={handleRestored} />
-              </div>
-
-              <SettingToggle
-                label={t('settings.sync')}
-                hint={t('settings.syncHint')}
-                checked={syncOn}
-                onChange={handleSyncToggle}
-              >
-                {syncOn && syncOverflow && (
-                  <p className="mt-1.5 flex items-start gap-1.5 text-[11px] text-yellow-700 dark:text-yellow-500">
-                    <AlertTriangle size={12} className="mt-0.5 flex-shrink-0" />
-                    {t('settings.syncOverflow')}
-                  </p>
-                )}
-              </SettingToggle>
-            </SettingsSection>
-
-            {/* How it looks, before what the list shows: the style and light or
-                dark are independent, and the header's sun/moon is the same
-                switch as the second row. */}
-            <SettingsSection title={t('settings.sectionAppearance')}>
-              <SettingRow label={t('settings.style')}>
-                <StylePicker
-                  label={t('settings.style')}
-                  value={uiStyle}
-                  dark={darkMode}
-                  labels={{ classic: t('settings.styleClassic'), apple: t('settings.styleApple') }}
-                  onChange={handleUiStyleChange}
-                />
-              </SettingRow>
-              <SettingRow
-                label={t('settings.theme')}
-                control={
-                  <SegmentedControl
-                    label={t('settings.theme')}
-                    value={darkMode ? 'dark' : 'light'}
-                    options={[
-                      ['light', t('settings.themeLight')],
-                      ['dark', t('settings.themeDark')],
-                    ]}
-                    onChange={mode => handleDarkModeChange(mode === 'dark')}
-                  />
-                }
-              />
-            </SettingsSection>
-
-            <SettingsSection title={t('settings.sectionList')}>
-              <SettingRow
-                label={t('settings.viewMode')}
-                control={
-                  <SegmentedControl
-                    label={t('settings.viewMode')}
-                    value={viewMode}
-                    options={[
-                      ['normal', t('settings.viewNormal')],
-                      ['compact', t('settings.viewCompact')],
-                      ['hidden', t('settings.viewHidden')],
-                    ]}
-                    onChange={mode => {
-                      setViewMode(mode);
-                      chrome.storage.local.set({ viewMode: mode });
-                    }}
-                  />
-                }
-              />
-
-              {/* The hint is said here, where the choice is made: a drag handle
-                  that simply stops appearing reads as a bug. */}
-              <SettingRow
-                label={t('settings.sort')}
-                hint={t('settings.sortHint')}
-                control={
-                  <SegmentedControl
-                    label={t('settings.sort')}
-                    value={sortOrder}
-                    options={[
-                      ['manual', t('settings.sortManual')],
-                      ['service', t('settings.sortService')],
-                      ['name', t('settings.sortName')],
-                    ]}
-                    onChange={handleSortOrderChange}
-                  />
-                }
-              />
-
-              <SettingToggle
-                label={t('settings.avatars')}
-                hint={t('settings.avatarsHint')}
-                checked={showAvatars}
-                onChange={() => {
-                  const next = !showAvatars;
-                  setShowAvatars(next);
-                  chrome.storage.local.set({ showAvatars: next });
-                }}
-              />
-            </SettingsSection>
-
-            <SettingsSection title={t('settings.sectionBrowser')}>
-              <SettingRow
-                label={t('settings.openIn')}
-                hint={t('settings.openInHint')}
-                control={
-                  <SegmentedControl
-                    label={t('settings.openIn')}
-                    value={openMode}
-                    options={[
-                      ['popup', t('settings.openInPopup')],
-                      ['window', t('settings.openInWindow')],
-                      // Chrome 114 added the side panel; older browsers are not
-                      // offered a mode that would leave the icon doing nothing.
-                      ...(sidePanelAvailable() ? [['sidepanel', t('settings.openInSidePanel')] as const] : []),
-                    ]}
-                    onChange={mode => void handleOpenModeChange(mode)}
-                  />
-                }
-              />
-
-              {/* Only the popup is sized by its document; the other two are sized by
-                  dragging their edges, so the preset would control nothing there. */}
-              {HOST === 'popup' && (
+              {/* The language, as a setting. It was only the globe and two
+                  letters in the footer. On 2026-11-30 one active install in ten
+                  ran in a language other than its browser's — against 7 % with
+                  the dark theme and under 2 % for anything else here — so the
+                  choice people most often differ on was the one not on the
+                  screen. (How many of those chose it by hand is not known.) */}
+              <SettingsSection title={t('header.language')} hideTitle>
                 <SettingRow
-                  label={t('settings.popupSize')}
+                  label={t('header.language')}
+                  htmlFor="settings-language"
+                  inline
+                  control={
+                    <SettingSelect
+                      id="settings-language"
+                      value={language}
+                      onChange={event => handleLanguageChange(event.target.value as Language)}
+                      className="max-w-[60%]"
+                    >
+                      {/* Each in its own language: someone looking at the wrong
+                          one has to be able to read the right one. */}
+                      {languages.map(option => (
+                        <option key={option.code} value={option.code} lang={option.code}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </SettingSelect>
+                  }
+                />
+              </SettingsSection>
+
+              {/* How it looks, before what the list shows: the style and light or
+                  dark are independent, and the header's sun/moon is the same
+                  switch as the second row. */}
+              <SettingsSection title={t('settings.sectionAppearance')}>
+                <SettingRow label={t('settings.style')}>
+                  <StylePicker
+                    label={t('settings.style')}
+                    value={uiStyle}
+                    dark={darkMode}
+                    labels={{ classic: t('settings.styleClassic'), apple: t('settings.styleApple') }}
+                    onChange={handleUiStyleChange}
+                  />
+                </SettingRow>
+                <SettingRow
+                  label={t('settings.theme')}
                   control={
                     <SegmentedControl
-                      label={t('settings.popupSize')}
-                      value={popupSize}
+                      label={t('settings.theme')}
+                      value={darkMode ? 'dark' : 'light'}
                       options={[
-                        ['small', t('settings.sizeSmall')],
-                        ['medium', t('settings.sizeMedium')],
-                        ['large', t('settings.sizeLarge')],
+                        ['light', t('settings.themeLight')],
+                        ['dark', t('settings.themeDark')],
                       ]}
-                      onChange={handlePopupSizeChange}
+                      onChange={mode => handleDarkModeChange(mode === 'dark')}
                     />
                   }
                 />
-              )}
+              </SettingsSection>
 
-              <SettingToggle
-                label={t('settings.suggested')}
-                hint={t('settings.suggestedHint')}
-                checked={suggestionsOn}
-                onChange={handleSuggestionsToggle}
+              <SettingsSection title={t('settings.sectionList')}>
+                <SettingRow
+                  label={t('settings.viewMode')}
+                  control={
+                    <SegmentedControl
+                      label={t('settings.viewMode')}
+                      value={viewMode}
+                      options={[
+                        ['normal', t('settings.viewNormal')],
+                        ['compact', t('settings.viewCompact')],
+                        ['hidden', t('settings.viewHidden')],
+                      ]}
+                      onChange={mode => {
+                        setViewMode(mode);
+                        chrome.storage.local.set({ viewMode: mode });
+                      }}
+                    />
+                  }
+                />
+
+                {/* The hint is said here, where the choice is made: a drag handle
+                    that simply stops appearing reads as a bug. */}
+                <SettingRow
+                  label={t('settings.sort')}
+                  hint={t('settings.sortHint')}
+                  control={
+                    <SegmentedControl
+                      label={t('settings.sort')}
+                      value={sortOrder}
+                      options={[
+                        ['manual', t('settings.sortManual')],
+                        ['service', t('settings.sortService')],
+                        ['name', t('settings.sortName')],
+                      ]}
+                      onChange={handleSortOrderChange}
+                    />
+                  }
+                />
+
+                <SettingToggle
+                  label={t('settings.avatars')}
+                  hint={t('settings.avatarsHint')}
+                  checked={showAvatars}
+                  onChange={() => {
+                    const next = !showAvatars;
+                    setShowAvatars(next);
+                    chrome.storage.local.set({ showAvatars: next });
+                  }}
+                />
+              </SettingsSection>
+
+              {/* How the extension itself shows up: its window, and the popup's
+                  size. They were under Browser, with what it does on websites. */}
+              <SettingsSection title={t('settings.sectionWindow')}>
+                <SettingRow
+                  label={t('settings.openIn')}
+                  hint={t('settings.openInHint')}
+                  control={
+                    <SegmentedControl
+                      label={t('settings.openIn')}
+                      value={openMode}
+                      options={[
+                        ['popup', t('settings.openInPopup')],
+                        ['window', t('settings.openInWindow')],
+                        // Chrome 114 added the side panel; older browsers are not
+                        // offered a mode that would leave the icon doing nothing.
+                        ...(sidePanelAvailable() ? [['sidepanel', t('settings.openInSidePanel')] as const] : []),
+                      ]}
+                      onChange={mode => void handleOpenModeChange(mode)}
+                    />
+                  }
+                />
+
+                {/* Only the popup is sized by its document; the other two are sized by
+                    dragging their edges, so the preset would control nothing there. */}
+                {HOST === 'popup' && (
+                  <SettingRow
+                    label={t('settings.popupSize')}
+                    control={
+                      <SegmentedControl
+                        label={t('settings.popupSize')}
+                        value={popupSize}
+                        options={[
+                          ['small', t('settings.sizeSmall')],
+                          ['medium', t('settings.sizeMedium')],
+                          ['large', t('settings.sizeLarge')],
+                        ]}
+                        onChange={handlePopupSizeChange}
+                      />
+                    }
+                  />
+                )}
+              </SettingsSection>
+
+              {/* The clock, stated plainly — including when we could not check it.
+                  Codes depend on it, and a check that quietly stopped running is
+                  indistinguishable from a healthy one without a line like this. */}
+              <SettingsSection title={t('settings.sectionDiagnostics')}>
+                <SettingRow
+                  label={t('settings.clock')}
+                  tone={clockStatus?.state === 'off' ? 'warn' : undefined}
+                  hint={
+                    clockChecking
+                      ? t('settings.clockChecking')
+                      : clockStatus === null || clockStatus.state === 'unknown'
+                        ? t('settings.clockUnknown')
+                        : clockStatus.state === 'ok'
+                          ? t('settings.clockOk')
+                          : t(
+                              clockStatus.corrected ? 'settings.clockOff' : 'settings.clockOffUncorrected',
+                              Math.max(1, Math.round(Math.abs(clockStatus.offsetSeconds) / 60))
+                            )
+                  }
+                  control={
+                    <button
+                      onClick={async () => {
+                        setClockChecking(true);
+                        try {
+                          const status = await recheckClock();
+                          setClockStatus(status);
+                          setTimeOffsetSec(await getTimeSyncNotice());
+                        } finally {
+                          setClockChecking(false);
+                        }
+                      }}
+                      disabled={clockChecking}
+                      className={settingsButton.link}
+                    >
+                      {t('settings.clockRecheck')}
+                    </button>
+                  }
+                />
+              </SettingsSection>
+            </SettingsPanel>
+
+            <SettingsPanel idBase="settings" id="security" label={settingsTabLabel.security} active={settingsTab === 'security'}>
+              <VaultSettingsView
+                language={language}
+                enabled={vault.enabled === true}
+                autoLockMinutes={vault.autoLockMinutes}
+                onEnableClick={() => setShowVaultSetup(true)}
+                onChanged={() => {
+                  vault.refresh();
+                  reload();
+                }}
+                onLock={() => vault.lock()}
+                onAutoLockChange={vault.setAutoLockMinutes}
               />
 
-              <SettingToggle
-                label={t('settings.quickFill')}
-                hint={t('settings.quickFillHint')}
-                checked={quickFillOn}
-                onChange={handleQuickFillToggle}
-              />
+              {/* The other thing here that stands between the codes and someone
+                  after them. It was the last row under Browser, after the
+                  popup's size. One row, so the row's label names the card. */}
+              <SettingsSection title={t('settings.siteWarn')} hideTitle>
+                <SettingToggle
+                  label={t('settings.siteWarn')}
+                  hint={t('settings.siteWarnHint')}
+                  checked={siteWarnOn}
+                  onChange={handleSiteWarnToggle}
+                />
+              </SettingsSection>
+            </SettingsPanel>
 
-              <SettingToggle
-                label={t('settings.siteWarn')}
-                hint={t('settings.siteWarnHint')}
-                checked={siteWarnOn}
-                onChange={handleSiteWarnToggle}
-              />
-            </SettingsSection>
+            <SettingsPanel idBase="settings" id="backup" label={settingsTabLabel.backup} active={settingsTab === 'backup'}>
+              <SettingsSection title={t('settings.backupRestore')}>
+                <div className="p-3">
+                  <ExportImport onImportComplete={reload} onExportComplete={() => setShowBackupReminder(false)} language={language} />
+                </div>
 
-            {/* The clock, stated plainly — including when we could not check it.
-                Codes depend on it, and a check that quietly stopped running is
-                indistinguishable from a healthy one without a line like this. */}
-            <SettingsSection title={t('settings.sectionDiagnostics')}>
-              <SettingRow
-                label={t('settings.clock')}
-                tone={clockStatus?.state === 'off' ? 'warn' : undefined}
-                hint={
-                  clockChecking
-                    ? t('settings.clockChecking')
-                    : clockStatus === null || clockStatus.state === 'unknown'
-                      ? t('settings.clockUnknown')
-                      : clockStatus.state === 'ok'
-                        ? t('settings.clockOk')
-                        : t(
-                            clockStatus.corrected ? 'settings.clockOff' : 'settings.clockOffUncorrected',
-                            Math.max(1, Math.round(Math.abs(clockStatus.offsetSeconds) / 60))
-                          )
-                }
-                control={
-                  <button
-                    onClick={async () => {
-                      setClockChecking(true);
-                      try {
-                        const status = await recheckClock();
-                        setClockStatus(status);
-                        setTimeOffsetSec(await getTimeSyncNotice());
-                      } finally {
-                        setClockChecking(false);
-                      }
-                    }}
-                    disabled={clockChecking}
-                    className={settingsButton.link}
-                  >
-                    {t('settings.clockRecheck')}
+                {/* Always here, whatever state the list is in: the copies are most
+                    useful to someone who knew about them before they needed them. */}
+                <RestoreBackups backups={backups} language={language} onRestored={handleRestored} />
+                <div id="cloud-backup" className="scroll-mt-2">
+                  <CloudBackupSettings language={language} onRestored={handleRestored} />
+                </div>
+              </SettingsSection>
+
+              {/* Getting the accounts onto something else — a different thing
+                  from a copy kept in case, which is the card above. They were
+                  one card: "Add to phone" sat between Export and the automatic
+                  copies, and Chrome's sync under cloud backup, where it read as
+                  a part of it. */}
+              <SettingsSection title={t('settings.sectionDevices')}>
+                <div className="p-3">
+                  <button type="button" onClick={() => setShowTransfer(true)} className={`${settingsButton.secondary} w-full py-2`}>
+                    <Smartphone size={14} />
+                    {t('transfer.button')}
                   </button>
-                }
-              />
-            </SettingsSection>
+                </div>
 
-            <div className="text-center">
-              {/* Selectable on purpose: the first thing a support reply asks for is
-                  the version, and reading it off chrome://extensions means leaving
-                  the popup to answer. */}
-              {APP_VERSION && (
-                <p className="select-text text-[11px] text-gray-500 dark:text-gray-400">
-                  {t('settings.version', APP_VERSION)}
-                  <span aria-hidden="true"> · </span>
-                  <button
-                    onClick={handleRate}
-                    className="underline hover:text-gray-600 dark:hover:text-gray-300"
-                  >
-                    {t('settings.rateUs')}
-                  </button>
-                </p>
-              )}
-            </div>
+                <SettingToggle
+                  label={t('settings.sync')}
+                  hint={t('settings.syncHint')}
+                  checked={syncOn}
+                  onChange={handleSyncToggle}
+                >
+                  {syncOn && syncOverflow && (
+                    <p className="mt-1.5 flex items-start gap-1.5 text-[11px] text-yellow-700 dark:text-yellow-500">
+                      <AlertTriangle size={12} className="mt-0.5 flex-shrink-0" />
+                      {t('settings.syncOverflow')}
+                    </p>
+                  )}
+                </SettingToggle>
+              </SettingsSection>
+            </SettingsPanel>
+
+            {/* What the extension does with the website in front. The Mac app
+                renames this section (and so the tab) to what is left of it
+                there, and the iPhone app hides both: desktop/src/desktop.ts,
+                mobile/src/ios.ts. */}
+            <SettingsPanel idBase="settings" id="browser" label={settingsTabLabel.browser} active={settingsTab === 'browser'}>
+              <SettingsSection title={t('settings.sectionBrowser')}>
+                <SettingToggle
+                  label={t('settings.suggested')}
+                  hint={t('settings.suggestedHint')}
+                  checked={suggestionsOn}
+                  onChange={handleSuggestionsToggle}
+                />
+
+                <SettingToggle
+                  label={t('settings.quickFill')}
+                  hint={t('settings.quickFillHint')}
+                  checked={quickFillOn}
+                  onChange={handleQuickFillToggle}
+                />
+              </SettingsSection>
+            </SettingsPanel>
           </div>
         </div>
       )}
@@ -2603,9 +2783,19 @@ function App() {
           <div data-ui="account-list" className="bg-white dark:bg-dark-800 pb-20">
             {/* The server's banner, when it stands over the accounts. Not in a
                 filtered view, where it would push the result down, and not
-                under the What's New modal, which is an ask of its own. */}
-            {!isFiltered && whatsNewVersion === null && (
-              <ServerBanner language={language} place="accounts" offersVault={offersVaultBanner} hasAccounts={accounts.length > 0} onVault={() => setShowVaultSetup(true)} />
+                under the What's New modal, which is an ask of its own. Nor
+                under the password offer or the backup reminder: one ask at a
+                time over the codes — the offer comes at most three times and
+                "Not now" puts it off for two weeks, so the banner's turn comes. */}
+            {!isFiltered && whatsNewVersion === null && !vaultPromptVisible && !showBackupReminder && (
+              <ServerBanner
+                language={language}
+                place="accounts"
+                offersVault={offersVaultBanner}
+                hasAccounts={accounts.length > 0}
+                onVault={() => setShowVaultSetup(true)}
+                onPhone={() => setShowTransfer(true)}
+              />
             )}
             {suggestedAccounts.length > 0 && (
               <>
@@ -2702,7 +2892,27 @@ function App() {
           takes space from them. It belongs where someone is likely to be stuck —
           an empty list, settings, and the lock screen. */}
       {(accounts.length === 0 || showSettings) && (
-        <SupportFooter language={language} onLanguageChange={handleLanguageChange} />
+        // In Settings the language is a row of its own (General), so the
+        // footer does not offer it a second time. Its place there goes to the
+        // version: it was the last line of one tab, and it is what a support
+        // reply asks for first, whichever tab the question is about.
+        <SupportFooter
+          language={language}
+          onLanguageChange={showSettings ? undefined : handleLanguageChange}
+          end={
+            showSettings && APP_VERSION ? (
+              // Selectable on purpose: reading the version off
+              // chrome://extensions means leaving the popup to answer.
+              <p className="select-text whitespace-nowrap text-[11px] text-gray-500 dark:text-gray-400">
+                {t('settings.version', APP_VERSION)}
+                <span aria-hidden="true"> · </span>
+                <button onClick={handleRate} className="underline hover:text-gray-600 dark:hover:text-gray-300">
+                  {t('settings.rateUs')}
+                </button>
+              </p>
+            ) : undefined
+          }
+        />
       )}
 
       {/* Choosing accounts: the bar takes the "+" button's place, since adding
@@ -2896,7 +3106,14 @@ function App() {
           groups={groups.map(group => group.name)}
           accounts={accounts}
           currentHost={siteHost}
+          onShowQr={setQrAccount}
         />
+      )}
+
+      {/* One account's QR code, for another authenticator. After Edit in the
+          tree: opened from there, it lies over it and goes back to it. */}
+      {qrAccount && (
+        <AccountQrModal account={qrAccount} language={language} onClose={() => setQrAccount(null)} />
       )}
 
       {/* Share codes by link */}
@@ -2919,6 +3136,9 @@ function App() {
           }}
         />
       )}
+
+      {/* Move to phone, from the iPhone banner (ServerBanner, action phone) */}
+      {showTransfer && <TransferModal language={language} onClose={() => setShowTransfer(false)} />}
 
       {/* What's New Modal */}
       {whatsNewVersion && (

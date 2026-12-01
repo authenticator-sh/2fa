@@ -7,9 +7,9 @@
 // out of it themselves. Batch was the request; no text input at all was the
 // hole underneath it.
 
-import { generateRandomColor, parseQRCode, UnsupportedOTPTypeError, type ParsedOTPAuth } from './qr-parser';
+import { generateRandomColor, parseOTPAuthURL, parseQRCode, UnsupportedOTPTypeError, type ParsedOTPAuth } from './qr-parser';
 import { AccountLimitError, type AddOrigin } from '@/billing/gate';
-import { cleanSecret } from './totp';
+import { cleanSecret, validateSecret } from './totp';
 import { addMultipleAccounts, VaultLockedError } from './storage';
 import { describeFileImport } from './import-message';
 import { createT, type Language } from './i18n';
@@ -59,8 +59,140 @@ export function looksLikeURIList(text: string): boolean {
   return first !== undefined && /^otpauth(-migration)?:\/\//i.test(first.trim());
 }
 
+/**
+ * The otpauth links in a piece of pasted text, wherever they sit in it.
+ *
+ * The key field of the add form reads a pasted link, but it only read a
+ * clean one: the value had to start with `otpauth://` and be nothing else. A
+ * link copied out of a JSON export (`"otpauth://…",`), with a label in front
+ * of it, or with a note after it stayed in the field as if it were a key, and
+ * the form then answered "only letters A–Z and digits 2–7" (17–24 Nov 2026:
+ * 89 installs put a link there and were told that; 41 % went on to add an
+ * account, the lowest of the wrong-character kinds).
+ *
+ * A link ends at whitespace or at what wraps one in text; punctuation left
+ * hanging on its end is dropped. A closing bracket goes only when nothing in
+ * the link opened it — `issuer=Acme%20(EU)` ends in one that belongs to it.
+ */
+export function otpauthLinksIn(text: string): string[] {
+  const value = String(text ?? '');
+  const starts = [...value.matchAll(/otpauth(?:-migration)?:\/\//gi)].map(match => match.index as number);
+  return starts.map((start, index) => {
+    const piece = value.slice(start, starts[index + 1] ?? value.length);
+    const end = piece.search(/[\s"<>`]/);
+    return withoutTrailingPunctuation(end === -1 ? piece : piece.slice(0, end));
+  });
+}
+
+const OPENER: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+
+function withoutTrailingPunctuation(link: string): string {
+  const count = (text: string, char: string) => text.split(char).length - 1;
+  let out = link.replace(/[,;.']+$/, '');
+  while (out) {
+    const last = out[out.length - 1];
+    const opener = OPENER[last];
+    if (!opener || count(out, opener) >= count(out, last)) break;
+    out = out.slice(0, -1).replace(/[,;.']+$/, '');
+  }
+  return out;
+}
+
+/** Parameters whose value is a number: a space inside one is never part of it. */
+const NUMERIC_PARAMS = new Set(['digits', 'period', 'counter']);
+
+/** Whitespace, then punctuation: how a note starts (` - work`, ` (home)`, ` # old`), never how a key goes on. */
+const NOTE_START = /^\s+[^\p{L}\p{N}\s]/u;
+
+function readable(link: string): ParsedOTPAuth | null {
+  try {
+    return parseOTPAuthURL(link);
+  } catch {
+    return null;
+  }
+}
+
+function sameCodes(a: ParsedOTPAuth, b: ParsedOTPAuth): boolean {
+  return (
+    a.type === b.type &&
+    cleanSecret(a.secret) === cleanSecret(b.secret) &&
+    a.digits === b.digits &&
+    a.period === b.period &&
+    a.algorithm === b.algorithm
+  );
+}
+
+/**
+ * Which text of a pasted link to read — the whole of it, or the whole minus a
+ * note typed after its last value — or null when the two cannot be told apart.
+ *
+ * The URL parser hands back everything after the last `name=` to the end,
+ * spaces included, and cleaning a key strips spaces and dashes: a note after a
+ * link whose `secret=` came last was glued onto the key, and saved as one that
+ * makes wrong codes (audit 2026-11-25). Cutting at the first space instead, as
+ * the first fix did, broke the opposite case, which 1.16.3 read right: a key
+ * written in groups (`secret=JBSW Y3DP EHPK 3PXP`) was saved as `JBSW`, and
+ * `issuer=My Bank` became `My` (re-review, same day). Only the last value can
+ * carry a note, so only it is in question, and the two readings are compared:
+ *
+ * - a name (issuer) keeps its spaces — a note on it only changes a name;
+ * - a reading that is refused or holds no usable key loses to one that does;
+ * - punctuation after the space (` - work`, ` (home)`) starts a note;
+ * - a key too short to be one after the cut means the space was inside it;
+ * - two plausible keys is a guess either way, and nothing is guessed: null,
+ *   and the caller asks for the link on its own.
+ */
+export function settlePastedLink(text: string): string | null {
+  const whole = withoutTrailingPunctuation(text.trim());
+  if (!/^otpauth:\/\//i.test(whole)) return whole;
+  const query = whole.indexOf('?');
+  if (query === -1) return whole;
+
+  // The last real parameter. Pieces after it without `=` are not parameters —
+  // a note with an `&` in it (`… work&home`) — and belong to its tail.
+  const pieces: { at: number; text: string }[] = [];
+  let at = query + 1;
+  for (const piece of whole.slice(query + 1).split('&')) {
+    pieces.push({ at, text: piece });
+    at += piece.length + 1;
+  }
+  let last = pieces.length - 1;
+  while (last > 0 && !pieces[last].text.includes('=')) last--;
+  const param = pieces[last];
+  const eq = param.text.indexOf('=');
+  if (eq === -1) return whole;
+  const name = param.text.slice(0, eq).toLowerCase();
+  const valueAt = param.at + eq + 1;
+  const gap = whole.slice(valueAt).search(/\s/);
+  if (gap === -1) return whole;
+  if (name === 'issuer') return whole;
+
+  const tail = whole.slice(valueAt + gap);
+  const cut = withoutTrailingPunctuation(whole.slice(0, valueAt + gap));
+  const a = readable(whole);
+  const b = readable(cut);
+  if (!b) return whole;
+  // `period=3 0` is not a period of 3 with a note: refused whole, as before.
+  if (!a) return NUMERIC_PARAMS.has(name) && /^\s+\d/.test(tail) ? whole : cut;
+  if (sameCodes(a, b)) return whole;
+  if (NOTE_START.test(tail)) return cut;
+  const wholeKey = validateSecret(a.secret);
+  const cutKey = validateSecret(b.secret);
+  if (wholeKey && !cutKey) return whole;
+  if (cutKey && !wholeKey) return cut;
+  if (!wholeKey && !cutKey) return whole;
+  return null;
+}
+
+/** Whether `link`, found in `text`, left parameters behind: a raw space inside a value cut it short. */
+export function linkDropsParameters(text: string, link: string): boolean {
+  const start = text.indexOf(link);
+  if (start === -1) return false;
+  return /[&=]/.test(text.slice(start + link.length));
+}
+
 export function planURIImport(text: string): URIImportPlan {
-  const entries: { line: number; value: string }[] = [];
+  const entries: { line: number; value: string | null }[] = [];
 
   text.split(/\r?\n/).forEach((raw, index) => {
     const line = raw.trim();
@@ -69,8 +201,10 @@ export function planURIImport(text: string): URIImportPlan {
     // input does that on the way in. Every URI is still there, so one line may
     // legitimately hold several.
     for (const part of line.split(/\s+(?=otpauth)/i)) {
-      const value = part.trim();
-      if (value) entries.push({ line: index + 1, value });
+      // Null when a note after the link cannot be told from a key with spaces
+      // in it (settlePastedLink): reported as unreadable, never guessed.
+      const value = part.trim() ? settlePastedLink(part) : '';
+      if (value !== '') entries.push({ line: index + 1, value });
     }
   });
 
@@ -98,6 +232,10 @@ export function planURIImport(text: string): URIImportPlan {
   };
 
   for (const entry of considered) {
+    if (entry.value === null) {
+      unreadable.add(entry.line);
+      continue;
+    }
     try {
       const parsed = parseQRCode(entry.value);
       if (!parsed || parsed.accounts.length === 0) {

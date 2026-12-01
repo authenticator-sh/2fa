@@ -21,3 +21,25 @@ export function hidePhoneApp(): void {
 export function phoneAppUrl(): string | null {
   return hidden ? null : PHONE_APP_URL;
 }
+
+const MOVED_KEY = 'phoneMovedAt';
+
+/**
+ * Whether accounts were moved to a phone from here: the last code of "Move to
+ * phone" was reached. The iPhone banner (action phone) asks no more after it.
+ */
+export async function readPhoneMoved(): Promise<boolean> {
+  try {
+    const stored = await chrome.storage.local.get(MOVED_KEY);
+    return typeof stored[MOVED_KEY] === 'number';
+  } catch {
+    return false;
+  }
+}
+
+export async function markPhoneMoved(): Promise<void> {
+  await chrome.storage.local.set({ [MOVED_KEY]: Date.now() }).catch(() => {});
+}
+
+/** The storage key, for listeners that redraw when it changes. */
+export const PHONE_MOVED_KEY = MOVED_KEY;

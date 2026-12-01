@@ -75,9 +75,11 @@ export interface Banner {
   id: string;
   /**
    * backup: offers cloud backup; paywall: opens the paywall; url: opens `url`;
-   * vault: offers password protection to those with accounts and none yet.
+   * vault: offers password protection to those with accounts and none yet;
+   * phone: opens Move to phone (the app's QR code, then the accounts') for
+   * those with accounts not yet moved, where there is a phone app to get.
    */
-  action: 'backup' | 'paywall' | 'url' | 'vault';
+  action: 'backup' | 'paywall' | 'url' | 'vault' | 'phone';
   /** The top of Settings, or above the list of accounts. */
   place: 'settings' | 'accounts';
   url: string | null;

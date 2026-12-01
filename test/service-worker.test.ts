@@ -71,6 +71,7 @@ function installWorkerMocks(): void {
     setPopup: async () => {},
     setBadgeText: async () => {},
     setBadgeBackgroundColor: async () => {},
+    setIcon: async () => {},
     openPopup: async () => { throw new Error('No popup'); },
   };
   c.sidePanel = {

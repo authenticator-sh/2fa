@@ -26,8 +26,13 @@ export async function run(): Promise<void> {
   ] as const) {
     check(`${JSON.stringify(input)} → ${expected}`, sites.normalizeSite(input) === expected, String(sites.normalizeSite(input)));
   }
-  for (const input of ['', 'example', 'co.uk', 'github.io', 'two words.com', 'ftp://example.com', 'javascript:alert(1)', 42, null]) {
+  for (const input of ['', 'example', 'co.uk', 'go.kr', 'two words.com', 'ftp://example.com', 'javascript:alert(1)', 42, null]) {
     check(`${JSON.stringify(input)} is refused`, sites.normalizeSite(input) === null, String(sites.normalizeSite(input)));
+  }
+  // A platform that hosts other people's pages is a website too, and one
+  // someone may have tied to an account before the two were told apart.
+  for (const input of ['wordpress.com', 'www.zendesk.com', 'github.io', 'atlassian.net']) {
+    check(`${JSON.stringify(input)} is kept`, sites.normalizeSite(input) === input.replace(/^www\./, ''), String(sites.normalizeSite(input)));
   }
   check(
     'a list is cleaned, deduplicated and capped',
@@ -50,6 +55,17 @@ export async function run(): Promise<void> {
     'without the parent account, a sibling gets nothing',
     sites.accountsForSite('sub3.main.com', [SUB1, SUB2]).length === 0
   );
+
+  scenario('A hosting platform tied to an account covers itself, not its customers');
+  {
+    const WP: any = { ...base, id: 'wp', name: 'me', issuer: 'My blog', secret: 'JBSWY3DPEHPK3PXP', createdAt: 6, sites: ['wordpress.com', 'zendesk.com'] };
+    const on = (host: string) => sites.accountsForSite(host, [WP]).length === 1;
+    check('wordpress.com → the account', on('wordpress.com') && on('www.wordpress.com'));
+    check('evil.wordpress.com → nothing', !on('evil.wordpress.com'));
+    check('evil.zendesk.com → nothing', !on('evil.zendesk.com') && !on('a.b.zendesk.com'));
+    check('and it is not filled there', (await s.getFillCandidate('evil.zendesk.com', [WP])) === null);
+    check('a customer tied by name covers its own subdomains', sites.accountsForSite('help.acme.zendesk.com', [{ ...WP, sites: ['acme.zendesk.com'] }]).length === 1);
+  }
 
   await resetState();
   scenario('The popup pins what the user tied to the site');

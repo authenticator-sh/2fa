@@ -39,17 +39,15 @@ const akamaiSays = (ms: number) => async () =>
 const cloudflareSays = (ms: number) => async () =>
   new Response(`fl=1a2b\nh=cloudflare.com\nts=${Math.floor(ms / 1000).toFixed(3)}\nvisit_scheme=https\n`);
 
-const timeApiSays = (ms: number) => async () => {
-  const d = new Date(ms);
+const timeNowSays = (ms: number) => async () => {
+  const iso = new Date(ms).toISOString();
   return new Response(
     JSON.stringify({
-      year: d.getUTCFullYear(),
-      month: d.getUTCMonth() + 1,
-      day: d.getUTCDate(),
-      hour: d.getUTCHours(),
-      minute: d.getUTCMinutes(),
-      seconds: d.getUTCSeconds(),
-      milliSeconds: d.getUTCMilliseconds(),
+      timezone: 'Etc/UTC',
+      unixtime: Math.floor(ms / 1000),
+      // Six digits after the point, as the service sends them.
+      utc_datetime: iso.replace('Z', '000Z'),
+      datetime: iso.replace('Z', '000+00:00'),
     })
   );
 };
@@ -61,7 +59,7 @@ const dead = async () => {
 /** All three sources telling the truth. */
 const honest = (trueMs: number) => ({
   'time.akamai.com': akamaiSays(trueMs),
-  'timeapi.io': timeApiSays(trueMs),
+  'time.now': timeNowSays(trueMs),
   'cloudflare.com': cloudflareSays(trueMs),
 });
 
@@ -271,7 +269,7 @@ export async function run(): Promise<void> {
   {
     // One source eight seconds out, two honest: the pair wins, and the liar is
     // not the estimate even though nothing about it looks broken.
-    const stub = stubFetch({ ...honest(TRUE_MS), 'timeapi.io': timeApiSays(TRUE_MS + 8_000) });
+    const stub = stubFetch({ ...honest(TRUE_MS), 'time.now': timeNowSays(TRUE_MS + 8_000) });
     const result = await at(TRUE_MS, () => timeSync.checkTimeSync());
     stub.restore();
     check('the majority is believed', result.confident === true);
@@ -626,7 +624,7 @@ export async function run(): Promise<void> {
   {
     const stub = stubFetch({
       'time.akamai.com': akamaiSays(TRUE_MS + 600_000),
-      'timeapi.io': timeApiSays(TRUE_MS + 600_000),
+      'time.now': timeNowSays(TRUE_MS + 600_000),
       'cloudflare.com': cloudflareSays(TRUE_MS),
     });
     const result = await at(TRUE_MS, () => timeSync.checkTimeSync());
@@ -640,7 +638,7 @@ export async function run(): Promise<void> {
   scenario('A clock hours out is still corrected when the answers agree');
   for (const [label, handlers] of [
     ['all three answering', honest(TRUE_MS)],
-    ['one of them down', { ...honest(TRUE_MS), 'timeapi.io': dead }],
+    ['one of them down', { ...honest(TRUE_MS), 'time.now': dead }],
   ] as const) {
     await fresh();
     // The time zone written to the hardware clock as UTC: five hours out.

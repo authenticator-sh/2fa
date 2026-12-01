@@ -40,24 +40,52 @@ import {
 import {
   attachPasskey,
   consumeKeyHandoff,
+  getVaultMeta,
+  isVaultCloseEvent,
+  KEY_HANDOFF_TTL_MS,
   getVaultPasskey,
   isVaultEnabled,
   stageKeyHandoff,
   unlockWithPasskey,
+  WrongPasswordError,
 } from '@/utils/vault';
+import { track } from '@/billing/events';
 
 type Mode = 'register' | 'unlock';
+
+/**
+ * Why a ceremony ended without a key, as reported in `passkey_fail`: a kind,
+ * never anything about the passkey or the vault.
+ */
+type FailReason =
+  | 'no_api' // no WebAuthn in this browser at all
+  | 'no_prf' // the authenticator answered, but with nothing to unlock with
+  | 'cancelled' // the prompt was dismissed, or held no matching passkey
+  | 'no_vault' // password protection is off
+  | 'not_linked' // unlock asked for, no passkey linked
+  | 'wrong_key' // a passkey answered, but not the one that wrapped this vault
+  | 'other';
 
 type Status =
   | { kind: 'working' }
   | { kind: 'done' }
   | { kind: 'locked' }
-  | { kind: 'unsupported' }
+  // `noPrf`: the browser has passkeys but the authenticator cannot do PRF —
+  // on Windows that is Windows Hello before its February 2026 update, and the
+  // user was told only "this device or browser cannot", with a working Windows
+  // Hello PIN in front of them. `leftBehind`: a passkey was created on the way.
+  | { kind: 'unsupported'; noPrf: boolean; leftBehind: boolean }
   // The key, not the sentence. A sentence is fixed in the language it was
   // written in: this window reads the chosen language asynchronously, so an
   // error set before that finished — or the language switched in the popup
   // while this stayed open — kept English, or the old language, on screen.
   | { kind: 'error'; messageKey: TranslationKey };
+
+/** Milliseconds since `at`; a clock wound back reads as long ago, so a held key expires. */
+function ageMs(at: number): number {
+  const age = Date.now() - at;
+  return age < 0 ? Infinity : age;
+}
 
 function modeFromUrl(): Mode {
   return new URLSearchParams(window.location.search).get('mode') === 'register'
@@ -80,10 +108,33 @@ export default function App() {
   }, []);
   const mode = modeFromUrl();
   const t = createT(language);
-  // The key staged for registration, once taken. Held for the life of this
-  // window so a dismissed prompt can be retried without going back to the
-  // popup, and never written anywhere: the hand-off is single use.
-  const registrationKey = useRef<Uint8Array | null>(null);
+  // Windows gets its own words: there the cause is nearly always an old build,
+  // and the fix — Windows Update, or the phone option in the same prompt — is
+  // one the user can act on. Elsewhere the generic sentence stands.
+  const [isWindows, setIsWindows] = useState(false);
+  useEffect(() => {
+    chrome.runtime
+      .getPlatformInfo?.()
+      .then(info => setIsWindows(info?.os === 'win'))
+      .catch(() => {});
+  }, []);
+  // The key staged for registration, once taken, so a dismissed prompt can be
+  // retried without going back to the popup; never written anywhere, since the
+  // hand-off is single use. Not for the life of the window, as it once was: a
+  // window left open after a cancelled prompt kept the master key past every
+  // lock, and its button then linked whoever's passkey was presented next — a
+  // way in that outlives password changes (audit 2026-11-25). So it is held
+  // for the hand-off's own two minutes, dropped the moment the vault closes
+  // anywhere, and tied to the vault it came from.
+  const registration = useRef<{ key: Uint8Array; vaultId: string; takenAt: number } | null>(null);
+  useEffect(() => {
+    if (!chrome.storage?.onChanged?.addListener) return;
+    const onChanged = (changes: Record<string, unknown>, areaName: string) => {
+      if (isVaultCloseEvent(areaName, changes)) registration.current = null;
+    };
+    chrome.storage.onChanged.addListener(onChanged);
+    return () => chrome.storage.onChanged.removeListener(onChanged);
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -122,14 +173,20 @@ export default function App() {
 
   const run = useCallback(async () => {
     setStatus({ kind: 'working' });
+    // Queued for the next sync; never awaited, since reporting must not hold up
+    // or break the thing reported. The OS comes with the install's own sync.
+    const fail = (reason: FailReason, extra?: { left_behind: boolean }) =>
+      void track('passkey_fail', { mode, reason, ...extra });
 
     if (!isPasskeyApiAvailable()) {
-      setStatus({ kind: 'unsupported' });
+      fail('no_api');
+      setStatus({ kind: 'unsupported', noPrf: false, leftBehind: false });
       return;
     }
 
     try {
       if (!(await isVaultEnabled())) {
+        fail('no_vault');
         setStatus({ kind: 'error', messageKey: 'vault.passkey.needsUnlock' });
         return;
       }
@@ -142,27 +199,46 @@ export default function App() {
         // passkey.html?mode=register in an unlocked browser linked a passkey
         // with no password at all. With nothing staged, the user goes back to
         // the popup and asks again.
-        registrationKey.current ??= await consumeKeyHandoff('register');
-        const masterKey = registrationKey.current;
-        if (!masterKey) {
+        const held = registration.current;
+        if (held && (ageMs(held.takenAt) > KEY_HANDOFF_TTL_MS || (await getVaultMeta())?.vaultId !== held.vaultId)) {
+          registration.current = null;
+        }
+        if (!registration.current) {
+          const key = await consumeKeyHandoff('register');
+          const vaultId = (await getVaultMeta())?.vaultId;
+          if (key && vaultId) registration.current = { key, vaultId, takenAt: Date.now() };
+        }
+        const taken = registration.current;
+        if (!taken) {
           setStatus({ kind: 'locked' });
           return;
         }
+        const masterKey = taken.key;
 
         const prfSalt = newPrfSalt();
         const label = t('vault.passkey.labelDefault');
         const { credentialId, prfOutput } = await registerPasskey(prfSalt, label);
+        // The prompt can stand for minutes. A lock, a close elsewhere or the
+        // two minutes running out while it did dropped the held key — and the
+        // copy taken above must not link a passkey regardless.
+        if (registration.current !== taken || ageMs(taken.takenAt) > KEY_HANDOFF_TTL_MS) {
+          registration.current = null;
+          setStatus({ kind: 'locked' });
+          return;
+        }
         // attachPasskey verifies the wrapper round-trips before anything is
         // written, so a passkey that cannot reproduce its own PRF output never
         // becomes a stored wrapper that opens nothing.
-        await attachPasskey(masterKey, credentialId, prfSalt, prfOutput, label);
-        registrationKey.current = null;
+        await attachPasskey(masterKey, credentialId, prfSalt, prfOutput, label, taken.vaultId);
+        registration.current = null;
+        void track('passkey_added');
         setStatus({ kind: 'done' });
         return;
       }
 
       const registered = await getVaultPasskey();
       if (!registered) {
+        fail('not_linked');
         setStatus({ kind: 'error', messageKey: 'vault.passkey.failed' });
         return;
       }
@@ -192,13 +268,20 @@ export default function App() {
     } catch (error) {
       console.error('Passkey ceremony failed:', error);
       if (error instanceof PasskeyCancelledError) {
+        fail('cancelled');
         setStatus({ kind: 'error', messageKey: 'vault.passkey.cancelled' });
         return;
       }
+      // NotSupportedError is reported as no_prf too: the browser has passkeys
+      // (no_api is ruled out above), so what refused is the authenticator, and
+      // the way out for the user is the same.
       if (error instanceof PasskeyUnsupportedError || error instanceof PasskeyNoPrfError) {
-        setStatus({ kind: 'unsupported' });
+        const leftBehind = error instanceof PasskeyNoPrfError && error.leftBehind;
+        fail('no_prf', mode === 'register' ? { left_behind: leftBehind } : undefined);
+        setStatus({ kind: 'unsupported', noPrf: true, leftBehind });
         return;
       }
+      fail(error instanceof WrongPasswordError ? 'wrong_key' : 'other');
       setStatus({ kind: 'error', messageKey: 'vault.passkey.failed' });
     }
   }, [mode, t]);
@@ -234,7 +317,30 @@ export default function App() {
           {status.kind === 'done' ? (
             <p className="text-sm text-gray-600 dark:text-gray-300">{t('vault.passkey.done')}</p>
           ) : status.kind === 'unsupported' ? (
-            <p className="text-sm text-gray-600 dark:text-gray-300">{t('vault.passkey.unsupported')}</p>
+            <>
+              <p className="text-sm text-gray-600 dark:text-gray-300">
+                {!status.noPrf
+                  ? t('vault.passkey.unsupported')
+                  : isWindows
+                    ? t('vault.passkey.noPrfWindows')
+                    : t('vault.passkey.noPrf')}
+              </p>
+              {status.leftBehind && isWindows && (
+                <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{t('vault.passkey.leftBehindWindows')}</p>
+              )}
+              {/* The words above send the user back to the prompt — to pick
+                  the phone or a security key there — so the page has to be
+                  able to bring the prompt back. */}
+              {status.noPrf && (
+                <button
+                  onClick={run}
+                  className="mt-5 w-full flex items-center justify-center gap-2 border border-gray-300 dark:border-dark-500 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-dark-700 font-medium text-sm py-2.5 rounded-lg transition-colors"
+                >
+                  <Fingerprint size={16} />
+                  {t('scan.retry')}
+                </button>
+              )}
+            </>
           ) : status.kind === 'locked' ? (
             <p className="text-sm text-gray-600 dark:text-gray-300">{t('vault.passkey.needsUnlock')}</p>
           ) : (

@@ -7,7 +7,8 @@ import {
   clearVaultMeta,
   createVaultMeta,
   deriveKeys,
-  getMasterKeyBytes,
+  peekMasterKeyBytes,
+  reassertVaultMetaInSync,
   getVaultMeta,
   isVaultEnabled,
   lock,
@@ -17,7 +18,7 @@ import {
   type VaultMeta,
   verifyPassword,
 } from './vault';
-import { replaceAllBackups, wipeAllBackups } from './auto-backup';
+import { convertAllBackups, wipeAllBackups } from './auto-backup';
 import { isSyncEnabled, setSyncPreference } from './sync-preference';
 import { deletedHere, forgetDeleted, identityHash, markDeleted, readDeletionMarks } from './tombstones';
 import { cleanSecret } from './totp';
@@ -357,6 +358,13 @@ async function pushToSync(records: StoredAccount[], options: PushOptions = {}): 
   // Drop the legacy single key and any chunk left over from a longer list.
   const obsolete = stale.filter(key => !(key in payload));
   if (obsolete.length) await chrome.storage.sync.remove(obsolete).catch(() => {});
+
+  // Ciphertext went up, so the key that opens it has to be up there too —
+  // another device turning sync or its vault off takes it away, and nothing
+  // else ever put it back. Not for a write that is leaving the vault.
+  if (!options.cleartextAllowed && records.some(isEncryptedAccount)) {
+    await reassertVaultMetaInSync().catch(error => console.warn('Could not put the vault metadata back into sync:', error));
+  }
 }
 
 /**
@@ -426,8 +434,14 @@ export function resetQuarantine(): void {
   quarantined = [];
 }
 
+// Every key read in this module is a peek: it enforces the idle deadline but
+// does not count as activity. Reads here happen on their own — the 5-minute
+// pull of an open side panel, a reload because another device's sync arrived,
+// the cloud backup — and when they counted, a panel left open in front kept the
+// vault unlocked for ever (audit 2026-11-25). Activity is the user's clicks and
+// keys (useVault) and the shortcuts they press (quick fill notes its own).
 async function requireKeys() {
-  const masterKeyBytes = await getMasterKeyBytes();
+  const masterKeyBytes = await peekMasterKeyBytes();
   if (!masterKeyBytes) throw new VaultLockedError();
   return deriveKeys(masterKeyBytes);
 }
@@ -747,7 +761,7 @@ async function seedIdentities(secrets: string[]): Promise<string[]> {
 /** The key fingerprints are made with, or null when there is no open vault. */
 async function openFingerprintKey(): Promise<CryptoKey | null> {
   if (!(await getVaultMeta())) return null;
-  const masterKeyBytes = await getMasterKeyBytes();
+  const masterKeyBytes = await peekMasterKeyBytes();
   if (!masterKeyBytes) return null;
   return (await deriveKeys(masterKeyBytes)).fingerprintKey;
 }
@@ -1001,7 +1015,7 @@ async function syncAdditions(
  */
 async function arrivalIdentities(): Promise<(record: StoredAccount) => Promise<string[] | null>> {
   const meta = await getVaultMeta();
-  const masterKeyBytes = meta ? await getMasterKeyBytes() : null;
+  const masterKeyBytes = meta ? await peekMasterKeyBytes() : null;
   const keys = masterKeyBytes ? await deriveKeys(masterKeyBytes) : null;
 
   return async record => {
@@ -1045,7 +1059,7 @@ async function sealArrivals(
 
   const meta = await getVaultMeta();
   if (!meta) return additions;
-  if (!(await getMasterKeyBytes())) return additions.filter(record => !isCleartext(record));
+  if (!(await peekMasterKeyBytes())) return additions.filter(record => !isCleartext(record));
 
   // Sealed in its cleaned spelling, and dropped when local already holds that
   // fingerprint. The cleartext copy stays in sync until some save pushes over
@@ -1239,6 +1253,20 @@ async function writeAccounts(
  */
 function pushLatest(options: PushOptions & { merge?: boolean; noteRead?: boolean } = {}): Promise<void> {
   return withAccountsLock(async () => {
+    // A locked device cannot read this vault's records in sync: the merge
+    // below skips them, and holds back its own cleartext, so what it would
+    // push is the list minus exactly what it could not judge — and the push
+    // prunes every chunk it does not write. A read while locked (quick fill,
+    // the side panel's pull) replaying a held push wiped another device's
+    // accounts from sync that way, before this device had ever received them
+    // (audit 2026-11-25). Held, not dropped: the flag replays it on the first
+    // read after unlocking. A push of a list the caller built itself — turning
+    // the vault on, before its first unlock — does not come through here.
+    if (options.merge && (await getVaultMeta()) && !(await peekMasterKeyBytes())) {
+      await chrome.storage.local.set({ [SYNC_PENDING_KEY]: true }).catch(() => {});
+      console.warn('Holding the sync push back while password protection is locked');
+      return;
+    }
     const records = options.merge
       ? (await readStored(true, { noteRead: options.noteRead })).records
       : await readLocalRecords();
@@ -2312,7 +2340,13 @@ export async function prepareVault(password: string): Promise<PreparedVault> {
     // a full disk); leaving cleartext snapshots behind is a real weakness, but
     // it is a far smaller one than tearing down a working vault over it.
     try {
-      await replaceAllBackups(records);
+      // Each older snapshot encrypted the way this list just was, rather than
+      // all of them replaced by today's: the history is what a missing account
+      // is restored from (auto-backup.convertAllBackups).
+      await convertAllBackups(records, async snapshot => {
+        const { accounts, held } = await decodeDetailed(snapshot);
+        return [...(await encryptVerified(accounts)), ...held];
+      });
     } catch (error) {
       console.error('Vault enabled, but the encrypted backup snapshots could not be written:', error);
       // The snapshots still hold cleartext copies of everything the vault was
@@ -2373,10 +2407,15 @@ export async function disableVault(password: string): Promise<void> {
         continue;
       }
       if (!belongsToVault(record, vaultId)) {
-        // A record from some other vault cannot be decrypted with this key.
-        // Aborting is the only safe answer: writing the rest out would silently
-        // drop it, and this is the one operation that rewrites the whole store.
-        throw new Error('Some records belong to a different vault — nothing was changed');
+        // A record from some other vault cannot be decrypted with this key —
+        // and could not be before either: it is already held, unreadable, and
+        // turning this vault off changes nothing about it. Carried through as
+        // it is, like the junk above. This used to abort, which no password
+        // could ever get past: the record arrives through ordinary sync from a
+        // device whose vault was rebuilt, and there is no way to discard it,
+        // so protection could not be turned off at all (audit 2026-11-25).
+        unusable.push(record);
+        continue;
       }
       const fields = await decryptJson<Omit<Account, 'id'>>(record.enc, dataKey);
       if (!opensToAccount(fields)) throw new Error('A record could not be opened — nothing was changed');
@@ -2426,7 +2465,12 @@ export async function disableVault(password: string): Promise<void> {
     // the caller reported "Incorrect password", and the user retried believing
     // nothing had happened. Stale snapshots are a far smaller problem than that,
     // and the next successful save replaces them anyway.
-    await replaceAllBackups(unique).catch(error => {
+    // Each older snapshot opened as well, while the key is still here — after
+    // clearVaultMeta below nothing could (auto-backup.convertAllBackups).
+    // Opened with the key the password just proved, as the live list was: the
+    // session's could be gone (a page locked meanwhile) and every older copy
+    // dropped with it (re-review of the 2026-11-25 fixes).
+    await convertAllBackups(unique, snapshot => openAll(snapshot, meta.vaultId)).catch(error => {
       console.error('Could not replace the encrypted snapshots while turning the vault off:', error);
     });
 

@@ -34,6 +34,7 @@ import {
   readPolicyPayload,
   readLocalLicenseKey,
   readSyncedLicenseKey,
+  wasRemovedHere,
   reassertSyncedFacts,
   storeTokens,
   writeSyncedLicenseKey,
@@ -344,13 +345,18 @@ async function maybeActivateSyncedKey(install: InstallRecord): Promise<void> {
   if (await readEntitlement(install.id)) return;
   const key = await readSyncedLicenseKey();
   if (!key) return;
+  // Removed from this device on purpose ("Remove Pro from this device").
+  if (await wasRemovedHere(key)) return;
   const last = await localGet<LastSync>(BILLING_KEYS.lastSync);
   if (last?.syncedKeyTriedAt && Date.now() - last.syncedKeyTriedAt < DAY && last.syncedKeyTriedAt <= Date.now()) return;
   await chrome.storage.local.set({ [BILLING_KEYS.lastSync]: { ...last, syncedKeyTriedAt: Date.now() } });
   try {
     const { entitlement } = await post<{ entitlement: string }>('/v1/license/activate', { iid: install.id, key, method: 'sync' });
     const verified = await verifyToken(entitlement, install.id);
-    if (verified && readEntitlementPayload(verified)) await storeTokens({ entitlement });
+    if (verified && readEntitlementPayload(verified)) {
+      await storeTokens({ entitlement });
+      await chrome.storage.local.set({ [BILLING_KEYS.keyFromSync]: key }).catch(() => {});
+    }
   } catch {
     // Seat limit or a lapsed license: the person can still enter a key by hand.
   }

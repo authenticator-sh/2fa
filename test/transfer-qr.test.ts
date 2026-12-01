@@ -30,7 +30,7 @@ const SECRETS = [
 ];
 
 export async function run(): Promise<void> {
-  const { buildTransferCodes, MAX_ACCOUNTS_PER_CODE, MAX_CODE_TEXT } = await import('@/utils/transfer-qr');
+  const { buildTransferCodes, buildAccountCode, accountOddity, MAX_ACCOUNTS_PER_CODE, MAX_CODE_TEXT } = await import('@/utils/transfer-qr');
   const { parseQRCode } = await import('@/utils/qr-parser');
   const { generateCodeAt, cleanSecret } = await import('@/utils/totp');
   const { drawQR } = await import('@/utils/qr-encode');
@@ -149,6 +149,55 @@ export async function run(): Promise<void> {
     const plan = buildTransferCodes([account({ secret: SECRETS[0] }), bad]);
     check('reported as skipped', plan.skipped.length === 1 && plan.skipped[0] === bad);
     check('the other one still goes', readBack(plan.codes).length === 1);
+  }
+
+  // One account's own QR code (AccountQrModal): for any authenticator, so it
+  // is the plain link even where the batch format could carry the account.
+  scenario('One account on its own is an otpauth:// link, whatever its settings');
+  {
+    const cases = [
+      account({ secret: SECRETS[0] }),
+      account({ secret: SECRETS[1], algorithm: 'SHA256', digits: 8, period: 60 }),
+      account({ secret: SECRETS[2], issuer: '', name: 'a:b@example.com' }),
+      account({ secret: SECRETS[3], issuer: 'Яндекс', name: 'пользователь@пример.рф' }),
+      // A record from a file that had no settings at all.
+      account({ secret: SECRETS[4], algorithm: undefined, digits: undefined, period: undefined }),
+    ];
+    for (const original of cases) {
+      const code = buildAccountCode(original);
+      const label = original.issuer || original.name;
+      check(`${label}: a plain link, not the batch format`, code?.kind === 'single' && code.text.startsWith('otpauth://totp/'), code?.text.slice(0, 24));
+      const parsed = code ? parseQRCode(code.text) : null;
+      const got = parsed?.accounts[0] as any;
+      check(`${label}: read as one account`, parsed?.type === 'single' && parsed.accounts.length === 1);
+      check(`${label}: name and issuer`, got?.name === original.name && got?.issuer === original.issuer, `${got?.issuer} / ${got?.name}`);
+      check(`${label}: same key`, got && cleanSecret(got.secret) === cleanSecret(original.secret));
+      check(`${label}: same codes`, got && sameCode(original, got));
+      check(`${label}: no "undefined" in the link`, code?.text.includes('undefined') === false);
+    }
+    // At 236 px across, 53 modules are 4.4 px each and 73 are 3.2: both are
+    // what a phone reads off a screen at arm's length.
+    const plain = await drawQR(buildAccountCode(cases[0])!.text, 'M');
+    check('an ordinary account draws small at the sturdier level', plain.size > 0 && plain.size <= 53, `size ${plain.size}`);
+    const long = await drawQR(buildAccountCode(cases[3])!.text, 'M');
+    check('a long Cyrillic name still draws a readable code', long.size > 0 && long.size <= 73, `size ${long.size}`);
+
+    const steam = buildAccountCode(account({ secret: SECRETS[5], type: 'steam' }));
+    check('Steam: its own scheme', steam?.text.startsWith('otpauth://steam/') === true);
+    check('Steam stays Steam', parseQRCode(steam!.text)?.accounts[0]?.type === 'steam');
+
+    check('a secret that cannot be read: no code at all', buildAccountCode(account({ secret: '!!' })) === null);
+  }
+
+  scenario('The note under one account\'s code: only where another app may get it wrong');
+  {
+    check('ordinary: none', accountOddity(account()) === null);
+    check('no settings recorded: none', accountOddity(account({ algorithm: undefined, digits: undefined, period: undefined })) === null);
+    check('"sha-1" spelled another way: none', accountOddity(account({ algorithm: 'sha-1' })) === null);
+    check('60 seconds', accountOddity(account({ period: 60 })) === 'settings');
+    check('8 digits', accountOddity(account({ digits: 8 })) === 'settings');
+    check('SHA256', accountOddity(account({ algorithm: 'SHA256' })) === 'settings');
+    check('Steam', accountOddity(account({ type: 'steam' })) === 'steam');
   }
 
   scenario('Every code can be drawn');

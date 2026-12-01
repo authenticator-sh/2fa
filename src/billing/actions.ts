@@ -9,7 +9,10 @@ import { verifyToken } from './jws';
 import {
   BILLING_KEYS,
   ensureInstall,
+  forgetRemovedKey,
   readEntitlementPayload,
+  keyToRemember,
+  rememberRemovedKey,
   storeTokens,
   writeSyncedLicenseKey,
 } from './state';
@@ -98,6 +101,7 @@ export async function activateLicenseKey(key: string): Promise<Entitlement> {
     });
     // Lets this person's other Chrome profiles pick Pro up by themselves.
     await writeSyncedLicenseKey(key.trim());
+    await forgetRemovedKey();
     await track('license_activate', { method: 'key', ok: true });
     return entitlement;
   } catch (error) {
@@ -125,6 +129,9 @@ export async function deactivateLicense(): Promise<void> {
     await storeTokens({ entitlement: null });
   });
   // Otherwise the synced key would put Pro straight back on at the next sync.
+  // Removing it from sync is not enough on its own: another profile puts its
+  // copy back at its next check-in, so this install also remembers the key.
+  await rememberRemovedKey(await keyToRemember());
   await writeSyncedLicenseKey(null);
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Lock } from 'lucide-react';
-import { SettingRow, SettingsSection, settingsButton, settingsInput, settingsWell } from '@/components/SettingsSection';
+import { SettingRow, SettingsSection, settingsButton, settingsInput, settingsWell, SettingSelect } from '@/components/SettingsSection';
 import { createT, type Language } from '@/utils/i18n';
 import { MIN_PASSWORD_LENGTH } from '@/utils/crypto';
 import {
@@ -152,6 +152,16 @@ export function VaultSettings({
     return t('vault.settings.autoLockMins', minutes);
   };
 
+  // "Wrong password" only when it was. Every failure used to say so — a
+  // change made in another window, a write the browser refused — and the user,
+  // sure of their password, went through recovery for nothing (audit 09-28,
+  // still open on 2026-11-25).
+  const failureText = (error: unknown): string => {
+    if (error instanceof WrongPasswordError) return t('vault.lock.wrong');
+    console.error('Password protection change failed:', error);
+    return t('settings.saveFailed');
+  };
+
   const handleChangePassword = async () => {
     if (newPassword.length < MIN_PASSWORD_LENGTH) {
       setMessage({ text: t('vault.setup.tooShort'), ok: false });
@@ -167,8 +177,8 @@ export function VaultSettings({
       setNewPassword('');
       setShowChangeForm(false);
       onChanged();
-    } catch {
-      setMessage({ text: t('vault.lock.wrong'), ok: false });
+    } catch (error) {
+      setMessage({ text: failureText(error), ok: false });
     } finally {
       setBusy(false);
     }
@@ -201,8 +211,8 @@ export function VaultSettings({
       setMessage(null);
       toast('success', t('vault.settings.saved'));
       onChanged();
-    } catch {
-      setMessage({ text: t('vault.lock.wrong'), ok: false });
+    } catch (error) {
+      setMessage({ text: failureText(error), ok: false });
     } finally {
       setBusy(false);
     }
@@ -235,18 +245,17 @@ export function VaultSettings({
             label={t('vault.settings.autoLock')}
             htmlFor="vault-auto-lock"
             control={
-              <select
+              <SettingSelect
                 id="vault-auto-lock"
                 value={autoLockMinutes}
                 onChange={e => onAutoLockChange(Number(e.target.value))}
-                className="text-xs bg-white dark:bg-dark-800 border border-gray-300 dark:border-dark-500 rounded-md px-2 py-1 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-accent-500"
               >
                 {AUTO_LOCK_OPTIONS.map(minutes => (
                   <option key={minutes} value={minutes}>
                     {autoLockLabel(minutes)}
                   </option>
                 ))}
-              </select>
+              </SettingSelect>
             }
           />
 

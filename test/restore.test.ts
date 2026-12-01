@@ -245,20 +245,28 @@ export async function run(): Promise<void> {
   check('the failure reaches the caller', commitError !== null);
   check('and nothing is on disk', backupRows.length === 0, `${backupRows.length} row(s)`);
 
-  scenario('Only the seven newest copies are kept');
+  // The newest week whole, then one copy a week for about two months. Seven
+  // by count alone lost an account deleted by mistake a week of use later
+  // (audit 2026-11-25).
+  scenario('The newest week of copies is kept, and one a week before it for two months');
   await resetState();
   {
     const realNow = Date.now;
-    const start = realNow();
+    // A week boundary at day 0, so calendar week k holds days 7k..7k+6.
+    const WEEK = 7 * 86_400_000;
+    const start = Math.floor(realNow() / WEEK) * WEEK - 12 * WEEK;
     let day = 0;
     Date.now = () => start + day * (86_400_000 + 60_000);
     try {
-      for (day = 0; day < 9; day++) await backups.autoBackup([{ ...ACCOUNTS[0], name: `day ${day}` }]);
-      day = 9;
+      for (day = 0; day < 80; day++) await backups.autoBackup([{ ...ACCOUNTS[0], name: `day ${day}` }]);
+      day = 80;
       const kept = await backups.getAllBackups();
-      check('seven copies remain', kept.length === 7, `${kept.length}`);
-      const days = kept.map(copy => (copy.accounts[0] as any).name).join();
-      check('and they are the newest seven', days === 'day 8,day 7,day 6,day 5,day 4,day 3,day 2', days);
+      const days = kept.map(copy => (copy.accounts[0] as any).name.replace('day ', '')).join();
+      // Days 73-79 are the newest seven; then the newest copy of each calendar
+      // week back to nine before this one (day 80 is in week 11): 72 of week
+      // 10, 69 of week 9 … 20 of week 2. Week 1 and older are gone.
+      check('the seven newest days, then the newest copy of each of nine weeks before them',
+        days === '79,78,77,76,75,74,73,72,69,62,55,48,41,34,27,20', days);
     } finally {
       Date.now = realNow;
     }

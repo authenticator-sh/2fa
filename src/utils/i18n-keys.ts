@@ -162,6 +162,7 @@ type TranslationKeys = {
   /** An otpauth:// or migration QR whose payload cannot be read */
   'addAccount.errorDamagedQR': string;
   'addAccount.pastedMigration': string;
+  'addAccount.pastedLinkUnclear': string;
   'addAccount.errorScanFailed': string;
   'addAccount.errorNoQr': string;
   'addAccount.errorNameMissing': string;
@@ -341,6 +342,9 @@ type VaultTranslationKeys = {
   'vault.passkey.on': string;
   'vault.passkey.unlockButton': string;
   'vault.passkey.unsupported': string;
+  'vault.passkey.noPrf': string;
+  'vault.passkey.noPrfWindows': string;
+  'vault.passkey.leftBehindWindows': string;
   'vault.passkey.failed': string;
   'vault.passkey.cancelled': string;
   'vault.passkey.confirmRegister': string;
@@ -418,6 +422,17 @@ type VaultTranslationKeys = {
   'transfer.step1Text': string;
   'transfer.step2': string;
   'transfer.step2Text': string;
+  /**
+   * One account's own QR code, for another authenticator (AccountQrModal).
+   * `oneButton` is the menu item and the link under the key in Edit;
+   * `oneOdd` and `oneSteam` are the note for an account not every app can take.
+   */
+  'transfer.oneButton': string;
+  'transfer.oneTitle': string;
+  'transfer.oneScan': string;
+  'transfer.oneCaution': string;
+  'transfer.oneOdd': string;
+  'transfer.oneSteam': string;
   'export.uriSkipped': string;
   /** "{0}" accounts written to a CXF file, "{1}" Steam Guard accounts CXF cannot carry */
   'export.cxfSkippedSteam': string;
@@ -579,6 +594,10 @@ type VaultTranslationKeys = {
   'update.feature.accountSites': string;
   'update.feature.copyForSite': string;
   'update.feature.importEncrypted': string;
+  'update.feature.settingsTabs': string;
+  'update.feature.accountQr': string;
+  'update.feature.addToPhone': string;
+  'update.feature.saferFill': string;
   'edit.secretHint': string;
   'edit.secretDuplicate': string;
   'accounts.notFound': string;
@@ -648,6 +667,10 @@ type VaultTranslationKeys = {
   'settings.themeDark': string;
   'settings.sectionBrowser': string;
   'settings.sectionDiagnostics': string;
+  'settings.tabGeneral': string;
+  'settings.tabBackup': string;
+  'settings.sectionWindow': string;
+  'settings.sectionDevices': string;
 };
 
 // Strings that count something carry plural blocks —

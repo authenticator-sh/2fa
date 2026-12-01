@@ -13,9 +13,11 @@
 import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 import type { BrowserContext, Page, Route, Worker } from '@playwright/test';
-import { addAccountByHand, cards, deleteByHand, expect, openPage, otherSecret, test } from './fixtures';
+import { addAccountByHand, cards, deleteByHand, expect, openPage, openSettings, otherSecret, settingsTab, test } from './fixtures';
 
 const API = 'http://127.0.0.1:3199';
+/** A banner over the accounts takes no click in its first second (ServerBanner's CLICK_GUARD_MS). */
+const pastClickGuard = (page: Page) => page.waitForTimeout(1_100);
 const KEY = JSON.parse(readFileSync(new URL('../test/fixtures/billing-test-key.json', import.meta.url), 'utf8'));
 const GOOD_KEY = '2FA-ABCDE-FGHJK-MNPQR-STVWX';
 
@@ -546,7 +548,7 @@ test('cloud backup: turning it on asks for the code back, sends a copy we cannot
   await expect.poll(() => page.evaluate(async () => !!(await chrome.storage.local.get('billingEntitlement')).billingEntitlement)).toBe(true);
 
   await addAccountByHand(page, 'backed-up@example.com', otherSecret(4));
-  await page.getByRole('button', { name: 'Settings' }).click();
+  await openSettings(page, 'Backup');
 
   const row = page.getByText('Cloud backup', { exact: true });
   await expect(row).toBeVisible();
@@ -554,8 +556,9 @@ test('cloud backup: turning it on asks for the code back, sends a copy we cannot
 
   const dialog = page.getByRole('dialog', { name: 'Your backup recovery code' });
   await expect(dialog).toBeVisible();
+  // The code is read from storage after the window opens: wait for it, not just for the window.
+  await expect(dialog.locator('code')).toHaveText(/^\s*[A-Z2-9]{5}-[A-Z2-9]{5}-[A-Z2-9]{5}-[A-Z2-9]{5}\s*$/);
   const code = (await dialog.locator('code').innerText()).trim();
-  expect(code).toMatch(/^[A-Z2-9]{5}-[A-Z2-9]{5}-[A-Z2-9]{5}-[A-Z2-9]{5}$/);
 
   // Typed wrong, nothing is turned on and nothing is sent.
   await dialog.getByRole('textbox').fill('AAAAA-AAAAA-AAAAA-AAAAA');
@@ -596,6 +599,7 @@ test('cloud backup without Pro: every install sees "Turn on", and it opens the p
   await page.getByRole('button', { name: 'Settings' }).click();
   // No limit and Pro not offered in Settings — an install from before the paywall, say.
   await expect(page.getByRole('region', { name: 'Pro' })).toHaveCount(0);
+  await settingsTab(page, 'Backup');
   await page.getByRole('button', { name: 'Turn on cloud backup' }).click();
 
   const paywall = page.getByRole('dialog', { name: 'Keep your codes, even if you lose this computer' });
@@ -608,7 +612,7 @@ test('cloud backup without Pro: every install sees "Turn on", and it opens the p
   await page.keyboard.press('Escape');
   await page.evaluate(() => chrome.storage.local.remove(['billingLastSync', 'billingPolicy']));
   await syncNow(page);
-  await page.getByRole('button', { name: 'Settings' }).click();
+  await openSettings(page, 'Backup');
   await expect(page.getByText('Backup & Restore')).toBeVisible();
   // Restoring with a license key stays: getting copies back never depends on buying.
   await expect(page.getByRole('button', { name: 'Restore from cloud backup with your license key' })).toBeVisible();
@@ -652,7 +656,7 @@ test('the cloud backup banner over Settings counts its views, opens the backup p
   await expect(banner).toHaveCount(0);
   await expect.poll(async () => (await seen()).some((e) => e.n === 'banner_close' && e.p?.id === 'backup')).toBe(true);
   await page.reload();
-  await page.getByRole('button', { name: 'Settings' }).click();
+  await openSettings(page, 'Backup');
   await expect(page.getByText('Backup & Restore')).toBeVisible();
   await expect(banner).toHaveCount(0);
   // The row's own "Turn on" stays.
@@ -716,6 +720,8 @@ test('a server banner over the accounts: in its place, its own paywall, its id t
   const page = await openPage(context, extensionId, 'popup.html');
   await syncNow(page);
   for (let i = 1; i <= 2; i++) await addAccountByHand(page, `u${i}@example.com`, otherSecret(20 + i));
+  // The password offer goes first (one ask at a time over the codes).
+  await page.getByRole('button', { name: 'Not now' }).click();
 
   const banner = page.getByRole('region', { name: 'Pro' }).filter({ hasText: 'Every account you protect' });
   await expect(banner).toBeVisible();
@@ -730,7 +736,7 @@ test('a server banner over the accounts: in its place, its own paywall, its id t
   }
 
   // Not in Settings: it names the accounts, and it replaces the backup banner there.
-  await page.getByRole('button', { name: 'Settings' }).click();
+  await openSettings(page, 'Backup');
   await expect(page.getByText('Backup & Restore')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Pro' }).filter({ hasText: 'Every account you protect' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Cloud backup' })).toHaveCount(0);
@@ -741,6 +747,8 @@ test('a server banner over the accounts: in its place, its own paywall, its id t
     const sent = state.syncs.flatMap((s) => (Array.isArray(s.events) ? (s.events as Array<{ n: string; p?: Record<string, unknown> }>) : []));
     return [...queued, ...sent];
   };
+  await expect(page.getByRole('region', { name: 'Pro' }).filter({ hasText: 'Every account you protect' })).toBeVisible();
+  await pastClickGuard(page);
   await page.getByRole('region', { name: 'Pro' }).filter({ hasText: 'Every account you protect' }).getByRole('button', { name: /Every account you protect/ }).click();
   const paywall = page.getByRole('dialog', { name: 'Unlimited accounts' });
   await expect(paywall).toBeVisible();
@@ -757,6 +765,8 @@ test('a server banner over the accounts: in its place, its own paywall, its id t
   // Abandoned: closed, that id is gone for good, and the next banner the server sets still shows.
   await again.evaluate(() => chrome.storage.local.remove('billingPendingCheckout'));
   await again.reload();
+  await expect(again.getByRole('region', { name: 'Pro' }).filter({ hasText: 'Every account you protect' })).toBeVisible();
+  await pastClickGuard(again);
   await again.getByRole('region', { name: 'Pro' }).filter({ hasText: 'Every account you protect' }).getByRole('button', { name: 'Close' }).click();
   await expect(again.getByRole('region', { name: 'Pro' }).filter({ hasText: 'Every account you protect' })).toHaveCount(0);
   await again.reload();
@@ -770,6 +780,95 @@ test('a server banner over the accounts: in its place, its own paywall, its id t
   const next = again.getByRole('region', { name: 'Passwords too, in the same place' });
   await expect(next).toBeVisible({ timeout: 20_000 });
   if (process.env.BANNER_SHOTS) await again.screenshot({ path: `${process.env.BANNER_SHOTS}/settings-url.png` });
+});
+
+test('the iPhone banner: over the accounts and, after backup, in Settings; opens Add to phone; gone once the accounts are moved', async ({ context, extensionId, serviceWorker }) => {
+  const iphone = { lang: 'en', eyebrow: 'New: iPhone app', title: 'If you lose this computer, your codes stay on your iPhone', cta: 'Put them on iPhone' };
+  const state: MockState = {
+    freeLimit: 5,
+    licensed: new Set(),
+    syncs: [],
+    banner: [
+      { id: 'backup', action: 'backup', place: 'settings', text: null },
+      { id: 'iphone', action: 'phone', place: 'accounts', text: iphone },
+      { id: 'iphone', action: 'phone', place: 'settings', text: iphone },
+    ],
+  };
+  await mockBilling(context, state);
+  const page = await openPage(context, extensionId, 'popup.html');
+  await syncNow(page);
+  // Nothing to move yet, nothing to ask.
+  await expect(page.getByRole('region', { name: 'New: iPhone app' })).toHaveCount(0);
+  for (let i = 1; i <= 2; i++) await addAccountByHand(page, `u${i}@example.com`, otherSecret(40 + i));
+
+  // One ask at a time over the codes: the password offer first, the banner once it is put off.
+  const banner = page.getByRole('region', { name: 'New: iPhone app' });
+  await expect(page.getByRole('button', { name: 'Set a password' })).toBeVisible();
+  await expect(banner).toHaveCount(0);
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(banner).toBeVisible();
+  const [bannerBox, cardBox] = [await banner.boundingBox(), await cards(page).first().boundingBox()];
+  expect(bannerBox && cardBox && bannerBox.y + bannerBox.height <= cardBox.y).toBe(true);
+  if (process.env.BANNER_SHOTS) {
+    await page.screenshot({ path: `${process.env.BANNER_SHOTS}/iphone-accounts-light.png` });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.screenshot({ path: `${process.env.BANNER_SHOTS}/iphone-accounts-dark.png` });
+    await page.emulateMedia({ colorScheme: 'light' });
+  }
+
+  // In Settings the backup banner comes first, so that is the one there.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByRole('region', { name: 'Cloud backup' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'New: iPhone app' })).toHaveCount(0);
+  // Backup closed: the iPhone banner takes its place.
+  await page.getByRole('region', { name: 'Cloud backup' }).getByRole('button', { name: 'Close' }).click();
+  await expect(page.getByRole('region', { name: 'New: iPhone app' })).toBeVisible();
+  if (process.env.BANNER_SHOTS) await page.screenshot({ path: `${process.env.BANNER_SHOTS}/iphone-settings.png` });
+  // Whether the banner was already there when the first code appeared.
+  await page.addInitScript(() => {
+    const seen = new MutationObserver(() => {
+      if (!document.querySelector('[data-testid="account-card"]')) return;
+      (window as unknown as { bannerWithList?: boolean }).bannerWithList = !!document.querySelector('section[aria-label="New: iPhone app"]');
+      seen.disconnect();
+    });
+    seen.observe(document, { childList: true, subtree: true });
+  });
+  await page.reload();
+
+  const seen = async () => {
+    const queued = (await serviceWorker.evaluate(async () => (await chrome.storage.local.get('billingEvents')).billingEvents ?? [])) as Array<{ n: string; p?: Record<string, unknown> }>;
+    const sent = state.syncs.flatMap((s) => (Array.isArray(s.events) ? (s.events as Array<{ n: string; p?: Record<string, unknown> }>) : []));
+    return [...queued, ...sent];
+  };
+  // In the same frame as the first code, not a moment later pushing the codes down.
+  await expect(cards(page)).toHaveCount(2);
+  expect(await page.evaluate(() => (window as unknown as { bannerWithList?: boolean }).bannerWithList)).toBe(true);
+  // A click in its first second was meant for the list: nothing opens, nothing counts.
+  await page.getByRole('region', { name: 'New: iPhone app' }).getByRole('button', { name: /your codes stay on your iPhone/ }).click();
+  const transfer = page.getByRole('dialog', { name: 'Add to phone' });
+  await expect(transfer).toHaveCount(0);
+  expect((await seen()).some((e) => e.n === 'banner_click' && e.p?.id === 'iphone')).toBe(false);
+  await pastClickGuard(page);
+  await page.getByRole('region', { name: 'New: iPhone app' }).getByRole('button', { name: /your codes stay on your iPhone/ }).click();
+  await expect(transfer).toBeVisible();
+  await expect.poll(async () => (await seen()).some((e) => e.n === 'banner_click' && e.p?.id === 'iphone' && e.p?.action === 'phone' && e.p?.place === 'accounts')).toBe(true);
+  if (process.env.BANNER_SHOTS) await page.screenshot({ path: `${process.env.BANNER_SHOTS}/iphone-transfer.png` });
+  // Looked, went back: it still asks.
+  await transfer.getByRole('button', { name: 'Back' }).click();
+  await expect(page.getByRole('region', { name: 'New: iPhone app' })).toBeVisible();
+
+  // Moved: it asks no more, here or in Settings.
+  await page.getByRole('region', { name: 'New: iPhone app' }).getByRole('button', { name: /your codes stay on your iPhone/ }).click();
+  await page.getByRole('dialog', { name: 'Add to phone' }).getByRole('button', { name: 'Show QR codes' }).click();
+  await page.getByRole('dialog', { name: 'Add to phone' }).getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('dialog', { name: 'Add to phone' }).getByRole('button', { name: 'Close' }).last().click();
+  await expect(page.getByRole('region', { name: 'New: iPhone app' })).toHaveCount(0);
+  await page.reload();
+  await expect(cards(page)).toHaveCount(2);
+  await expect(page.getByRole('region', { name: 'New: iPhone app' })).toHaveCount(0);
+  await openSettings(page, 'Backup');
+  await expect(page.getByText('Backup & Restore')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'New: iPhone app' })).toHaveCount(0);
 });
 
 test('the bell: what the server sends, a red dot while unread, read once opened, each row its own action, closed for good', async ({ context, extensionId, serviceWorker }) => {
@@ -889,7 +988,7 @@ test('a new profile restored with the license key gets the accounts, and Pro wit
   await page.reload();
   await expect.poll(() => page.evaluate(async () => !!(await chrome.storage.local.get('billingEntitlement')).billingEntitlement)).toBe(true);
   await addAccountByHand(page, 'carried@example.com', otherSecret(6));
-  await page.getByRole('button', { name: 'Settings' }).click();
+  await openSettings(page, 'Backup');
   await page.getByRole('button', { name: 'Turn on cloud backup' }).click();
   const dialog = page.getByRole('dialog', { name: 'Your backup recovery code' });
   await expect(dialog.locator('code')).toHaveText(/^[A-Z2-9]{5}-[A-Z2-9]{5}-[A-Z2-9]{5}-[A-Z2-9]{5}$/);
@@ -909,7 +1008,7 @@ test('a new profile restored with the license key gets the accounts, and Pro wit
   await expect(cards(page)).toHaveCount(0);
   expect(await page.evaluate(async () => !!(await chrome.storage.local.get('billingEntitlement')).billingEntitlement)).toBe(false);
 
-  await page.getByRole('button', { name: 'Settings' }).click();
+  await openSettings(page, 'Backup');
   await page.getByRole('button', { name: 'Restore from cloud backup with your license key' }).click();
   await page.getByRole('textbox', { name: 'I have a license key' }).fill(GOOD_KEY);
   await page.getByRole('textbox', { name: 'Backup recovery code' }).fill(code);
@@ -922,4 +1021,71 @@ test('a new profile restored with the license key gets the accounts, and Pro wit
   await expect.poll(() => page.evaluate(async () => !!(await chrome.storage.local.get('cloudBackupCode')).cloudBackupCode)).toBe(true);
   await page.getByRole('button', { name: 'Settings' }).click();
   await expect(page.getByText('carried@example.com')).toBeVisible();
+});
+
+// Audit 2026-11-25. The list went up with the banner over it, and the backup
+// reminder — decided a few milliseconds later — took the banner down again:
+// a flash, the codes jumping twice, and a banner_view nobody could have seen.
+test('the banner over the accounts never flashes up under a backup reminder that is due', async ({ context, extensionId }) => {
+  const iphone = { lang: 'en', eyebrow: 'New: iPhone app', title: 'If you lose this computer, your codes stay on your iPhone', cta: 'Put them on iPhone' };
+  const state: MockState = { freeLimit: 5, licensed: new Set(), syncs: [], banner: [{ id: 'iphone', action: 'phone', place: 'accounts', text: iphone }] };
+  await mockBilling(context, state);
+  const page = await openPage(context, extensionId, 'popup.html');
+  await syncNow(page);
+  for (let i = 1; i <= 2; i++) await addAccountByHand(page, `u${i}@example.com`, otherSecret(40 + i));
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await addAccountByHand(page, 'u3@example.com', otherSecret(43));
+  await expect(page.getByText('Back up your accounts')).toBeVisible();
+
+  await page.addInitScript(() => {
+    const w = window as unknown as { bannerEverShown?: boolean; log?: string[] };
+    w.bannerEverShown = false;
+    w.log = [];
+    const t0 = performance.now();
+    new MutationObserver(() => {
+      const b = !!document.querySelector('section[aria-label="New: iPhone app"]');
+      const r = !!document.evaluate("//*[contains(text(),'Back up your accounts')]", document, null, 9, null).singleNodeValue;
+      const c = document.querySelectorAll('[data-testid="account-card"]').length;
+      const line = `banner=${b} reminder=${r} cards=${c}`;
+      if (w.log![w.log!.length - 1]?.split(' @')[0] !== line) w.log!.push(`${line} @${Math.round(performance.now() - t0)}`);
+      if (b) w.bannerEverShown = true;
+    }).observe(document, { childList: true, subtree: true });
+  });
+  const views = async () =>
+    ((await page.evaluate(async () => (await chrome.storage.local.get('billingEvents')).billingEvents ?? [])) as Array<{ n: string }>).filter(
+      (e) => e.n === 'banner_view'
+    ).length;
+  for (let run = 0; run < 4; run++) {
+    const before = await views();
+    await page.reload();
+    await expect(cards(page)).toHaveCount(3);
+    await expect(page.getByText('Back up your accounts')).toBeVisible();
+    await page.waitForTimeout(300);
+    const log = await page.evaluate(() => (window as unknown as { log?: string[] }).log ?? []);
+    expect(await page.evaluate(() => (window as unknown as { bannerEverShown?: boolean }).bannerEverShown), log.join(' | ')).toBe(false);
+    expect(await views()).toBe(before);
+  }
+});
+
+// Audit 2026-11-25: "Add to phone" opened from the banner was not counted as an
+// overlay, so keys typed in it went to the hidden search box behind it.
+test('keys typed in Add to phone from the banner stay in the dialog', async ({ context, extensionId }) => {
+  const iphone = { lang: 'en', eyebrow: 'New: iPhone app', title: 'If you lose this computer, your codes stay on your iPhone', cta: 'Put them on iPhone' };
+  const state: MockState = { freeLimit: 5, licensed: new Set(), syncs: [], banner: [{ id: 'iphone', action: 'phone', place: 'accounts', text: iphone }] };
+  await mockBilling(context, state);
+  const page = await openPage(context, extensionId, 'popup.html');
+  await syncNow(page);
+  for (let i = 1; i <= 2; i++) await addAccountByHand(page, `u${i}@example.com`, otherSecret(40 + i));
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const banner = page.getByRole('region', { name: 'New: iPhone app' });
+  await expect(banner).toBeVisible();
+  await pastClickGuard(page);
+  await banner.getByRole('button', { name: /your codes stay on your iPhone/ }).click();
+  const transfer = page.getByRole('dialog', { name: 'Add to phone' });
+  await expect(transfer).toBeVisible();
+  await transfer.getByRole('button', { name: 'Back' }).focus();
+  await page.keyboard.type('gm');
+  await transfer.getByRole('button', { name: 'Back' }).click();
+  await expect(transfer).toHaveCount(0);
+  await expect(cards(page)).toHaveCount(2);
 });

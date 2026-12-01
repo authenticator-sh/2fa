@@ -19,7 +19,7 @@ import {
 } from '@/utils/storage';
 import { autoBackup, getLatestBackup } from '@/utils/auto-backup';
 import { cloudBackupIfDue, syncWithCloud } from '@/billing/cloud-backup';
-import { VaultLockedError } from '@/utils/vault';
+import { noteVaultActivity, VaultLockedError } from '@/utils/vault';
 
 /**
  * i18n keys, not sentences: this hook has no language, and English written here
@@ -33,6 +33,13 @@ export interface AccountsState {
   loading: boolean;
   error: LoadError | null;
   heldCount: number;
+  /**
+   * A read has finished since the last clear. `loading` alone cannot say so:
+   * clearing (the vault state not known yet, or locked) also ends it, with an
+   * empty list that is not the user's — and a decision taken on that list was
+   * taken on nothing (popup/App.tsx, noticesSettled).
+   */
+  loaded: boolean;
 }
 
 export interface AccountsLoader {
@@ -152,7 +159,7 @@ export function createAccountsLoader(publish: (patch: Partial<AccountsState>) =>
     } finally {
       // Only the latest read ends the spinner; an older one finishing late
       // would otherwise take it down over a list that is still being read.
-      if (current()) publish({ loading: false });
+      if (current()) publish({ loading: false, loaded: true });
     }
   };
 
@@ -162,7 +169,7 @@ export function createAccountsLoader(publish: (patch: Partial<AccountsState>) =>
     clear() {
       generation++;
       shown = false;
-      publish({ accounts: [], heldCount: 0, loading: false });
+      publish({ accounts: [], heldCount: 0, loading: false, loaded: false });
     },
   };
 }
@@ -170,6 +177,7 @@ export function createAccountsLoader(publish: (patch: Partial<AccountsState>) =>
 export function useAccounts(vaultLocked: boolean) {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   /** Why the list could not be loaded normally; App words it in the user's language. */
   const [error, setError] = useState<LoadError | null>(null);
   /**
@@ -191,6 +199,7 @@ export function useAccounts(vaultLocked: boolean) {
       createAccountsLoader(patch => {
         if (patch.accounts !== undefined) setAccounts(patch.accounts);
         if (patch.loading !== undefined) setLoading(patch.loading);
+        if (patch.loaded !== undefined) setLoaded(patch.loaded);
         if (patch.error !== undefined) setError(patch.error);
         if (patch.heldCount !== undefined) setHeldCount(patch.heldCount);
       }),
@@ -235,13 +244,21 @@ export function useAccounts(vaultLocked: boolean) {
         .then(list => syncThenBackUp(list))
         .catch(() => {});
     };
+    // The window brought to the front — the toolbar icon on a floating window
+    // that is already open only focuses it — is the user, and counts as
+    // activity. The timer below is not, and does not (storage reads never do).
+    const focused = () => {
+      if (!visible()) return;
+      void noteVaultActivity().catch(() => {});
+      pull();
+    };
     const timer = setInterval(pull, SYNC_WHILE_OPEN_MS);
     document.addEventListener('visibilitychange', pull);
-    window.addEventListener('focus', pull);
+    window.addEventListener('focus', focused);
     return () => {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', pull);
-      window.removeEventListener('focus', pull);
+      window.removeEventListener('focus', focused);
     };
   }, [vaultLocked]);
 
@@ -291,6 +308,7 @@ export function useAccounts(vaultLocked: boolean) {
   return {
     accounts,
     loading,
+    loaded,
     error,
     heldCount,
     addAccount,

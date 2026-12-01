@@ -1,14 +1,147 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, ChevronRight, Cloud, Lock, Sparkles, X } from 'lucide-react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ArrowUpRight, ChevronRight, Cloud, Lock, Smartphone, Sparkles, X } from 'lucide-react';
 import { createT, type Language } from '@/utils/i18n';
-import { dismissBanner, pickBanner, readDismissedBanners } from '@/billing/banner';
+import { DISMISSED_KEY, dismissBanner, pickBanner, readDismissedBanners } from '@/billing/banner';
 import { openPaywall } from '@/billing/bridge';
+import { CLOUD_BACKUP_CODE_KEY } from '@/billing/cloud-backup';
 import { track } from '@/billing/events';
-import { readInstall, readPolicy } from '@/billing/state';
+import { BILLING_KEYS, readInstall, readPolicy } from '@/billing/state';
 import { syncFromWorker } from '@/billing/sync';
 import type { Banner } from '@/billing/types';
-import { offersCloudBackup, useCloudBackupLocal, wishCloudBackupSetup } from '@/components/CloudBackupSettings';
+import { offersCloudBackup, readCloudBackupLocal, wishCloudBackupSetup, type LocalState } from '@/components/CloudBackupSettings';
 import { useHostVault } from '@/utils/host-vault';
+import { PHONE_MOVED_KEY, phoneAppUrl, readPhoneMoved } from '@/utils/phone-app';
+
+/** Everything a banner decision reads, one copy for the whole page. */
+interface BannerData {
+  banners: Banner[];
+  dismissed: string[];
+  phoneMoved: boolean;
+  local: LocalState | null;
+}
+
+let data: BannerData | null = null;
+let started = false;
+let reads = 0;
+const listeners = new Set<() => void>();
+const notify = () => listeners.forEach(listener => listener());
+
+async function readBannerData(): Promise<BannerData> {
+  const [banners, dismissed, phoneMoved, local] = await Promise.all([
+    readInstall()
+      .then(install => (install ? readPolicy(install.id) : null))
+      .then(
+        policy => policy?.banners ?? [],
+        () => [],
+      ),
+    readDismissedBanners(),
+    readPhoneMoved(),
+    readCloudBackupLocal().catch(() => null),
+  ]);
+  return { banners, dismissed, phoneMoved, local };
+}
+
+function refresh(): void {
+  const mine = ++reads;
+  void readBannerData()
+    .then(next => {
+      // A newer read is on its way — unless there is nothing yet: the list
+      // waits for the first answer, and a burst of writes as the popup opens
+      // would otherwise keep it waiting.
+      if (mine !== reads && data) return;
+      data = next;
+      notify();
+    })
+    .catch(() => {
+      // Unreadable: no banners, and nothing kept waiting for them.
+      if (data) return;
+      data = { banners: [], dismissed: [], phoneMoved: false, local: null };
+      notify();
+    });
+}
+
+// Not the events queue: every track() writes it, and no banner depends on it.
+const touchesBanners = (key: string) =>
+  (key.startsWith('billing') && key !== BILLING_KEYS.events) ||
+  key.startsWith('cloudBackup') ||
+  key === PHONE_MOVED_KEY ||
+  key === DISMISSED_KEY;
+
+/**
+ * Starts reading what the banners need as the page starts (popup/index.tsx),
+ * alongside the accounts rather than after them, and keeps it current. A
+ * banner over the list shows only if this was in before the list was on
+ * screen (see `settled` below; App waits for it, useServerBannersReady).
+ * Safe to call again; ServerBanner calls it too.
+ */
+export function preloadServerBanners(): void {
+  if (started) return;
+  started = true;
+  startedAt = performance.now();
+  try {
+    refresh();
+    chrome.storage.onChanged.addListener((changes, area) => {
+      const keys = Object.keys(changes);
+      if (area === 'local' ? keys.some(touchesBanners) : area === 'sync' && keys.includes(CLOUD_BACKUP_CODE_KEY)) refresh();
+    });
+  } catch {
+    // No storage, no banners — never a page that fails to start.
+  }
+}
+
+function subscribe(listener: () => void): () => void {
+  preloadServerBanners();
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+const snapshot = () => data;
+
+/**
+ * The longest the list waits for the banners, from the page's start. Both are
+ * a few storage reads done side by side and land within milliseconds of each
+ * other (e2e, 2026-11-24: ~30 ms each, 0–3 ms apart, either first) — a coin
+ * toss that would leave the banner out of half the openings. So the list
+ * waits; past this it goes up as it is, and a banner over it waits for the
+ * next opening.
+ */
+const LIST_WAIT_MS = 300;
+let startedAt = 0;
+
+/** Whether the list may go up: the banners are read, or waiting longer would cost the codes. */
+export function useServerBannersReady(): boolean {
+  const ready = useSyncExternalStore(subscribe, snapshot) !== null;
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    if (ready) return;
+    const timer = setTimeout(() => setWaited(true), Math.max(0, startedAt + LIST_WAIT_MS - performance.now()));
+    return () => clearTimeout(timer);
+  }, [ready]);
+  return ready || waited;
+}
+
+/** Closed or followed: gone from this page at once, and from the browser for good. */
+function forget(id: string): Promise<void> {
+  reads++; // a read already under way predates this; the write brings its own
+  if (data && !data.dismissed.includes(id)) {
+    data = { ...data, dismissed: [...data.dismissed, id] };
+    notify();
+  }
+  return dismissBanner(id);
+}
+
+/**
+ * How long a banner over the list takes no click after it appears. On
+ * 2026-11-23/24 the iPhone banner (1.16.3) got 524 clicks, 361 of them within
+ * a second of its showing and most in 0.1–0.4 s — far too soon to have read
+ * it: it came in a moment after the list, pushed it down, and the click meant
+ * for the first code landed on it, opening a tab and closing the popup. The
+ * backup banner in Settings, which nobody reaches for by habit, had 5 such
+ * clicks of 2,314. Real clicks barely start before 2 s.
+ */
+const CLICK_GUARD_MS = 1000;
 
 /**
  * The banners the server sets (policy.banner): whether there are any, where
@@ -20,6 +153,17 @@ import { useHostVault } from '@/utils/host-vault';
  * A vault banner opens the password setup through `onVault`; App decides
  * whether it is offered (`offersVault`), since only App knows the accounts on
  * screen and whether its own VaultPrompt is already asking.
+ *
+ * A phone banner opens Move to phone through `onPhone`: the QR code that gets
+ * the iPhone app, then the accounts as QR codes. A link would be no use here —
+ * the App Store page opened on a computer installs nothing on the phone. It
+ * asks only while there are accounts to move and none were moved from here,
+ * and never where there is no phone app to get (lite, the iPhone app itself).
+ *
+ * Over the list a banner never moves the codes: it is there in the list's first
+ * frame or waits for the next opening, and it takes no click in its first
+ * second (CLICK_GUARD_MS). Its data is read from the page's start for that
+ * (preloadServerBanners).
  *
  * Closing hides that banner's id on this browser and nothing else, so the next
  * banner the server sets shows to people who closed this one. Every opening it
@@ -33,6 +177,7 @@ export function ServerBanner({
   offersVault = false,
   hasAccounts = false,
   onVault,
+  onPhone,
 }: {
   language: Language;
   place: Banner['place'];
@@ -44,64 +189,66 @@ export function ServerBanner({
    */
   hasAccounts?: boolean;
   onVault?: () => void;
+  onPhone?: () => void;
 }) {
   const t = createT(language);
   const hostVault = useHostVault();
-  const [local] = useCloudBackupLocal();
-  const [banners, setBanners] = useState<Banner[] | undefined>(undefined);
-  const [dismissed, setDismissed] = useState<string[] | null>(null);
+  const current = useSyncExternalStore(subscribe, snapshot);
   const tracked = useRef<string | null>(null);
+  const appearedAt = useRef(0);
 
-  useEffect(() => {
-    const load = () =>
-      void readInstall()
-        .then(install => (install ? readPolicy(install.id) : null))
-        .then(policy => setBanners(policy?.banners ?? []))
-        .catch(() => setBanners([]));
-    load();
-    void readDismissedBanners().then(setDismissed);
-    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area === 'local' && Object.keys(changes).some(k => k.startsWith('billing'))) load();
-    };
-    chrome.storage.onChanged.addListener(onChanged);
-    return () => chrome.storage.onChanged.removeListener(onChanged);
-  }, []);
-
-  const shown =
-    banners === undefined || !local || !dismissed
+  const decide = (d: BannerData | null) =>
+    !d || !d.local
       ? null
-      : pickBanner(banners, {
+      : pickBanner(d.banners, {
           place,
           language,
-          offersBackup: offersCloudBackup(local) && hasAccounts,
-          canBuy: !local.hasPro && !local.pending && local.buyable,
+          offersBackup: offersCloudBackup(d.local) && hasAccounts,
+          canBuy: !d.local.hasPro && !d.local.pending && d.local.buyable,
           offersVault: offersVault && !!onVault,
-          dismissed,
+          offersPhone: hasAccounts && !d.phoneMoved && !!onPhone && !!phoneAppUrl(),
+          dismissed: d.dismissed,
         });
+  // Over the list a banner is there from the list's first frame or not at all
+  // this time: one that came in later pushed the codes down under a reaching
+  // cursor. What was in when this mounted is all it may show — it can still go
+  // (closed, accounts moved), not arrive; a late one waits for the next opening.
+  const [settled] = useState(() => (place === 'accounts' ? (decide(snapshot())?.id ?? null) : undefined));
+  const decided = decide(current);
+  const shown = settled !== undefined && decided?.id !== settled ? null : decided;
   const props = shown ? { id: shown.id, action: shown.action, place: shown.place } : null;
 
   useEffect(() => {
     if (props && tracked.current !== props.id) {
       tracked.current = props.id;
+      appearedAt.current = Date.now();
       void track('banner_view', props);
     }
   }, [props?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!shown || !props) return null;
 
+  // A click this soon was meant for the list (CLICK_GUARD_MS).
+  const tooSoon = () => place === 'accounts' && Date.now() - appearedAt.current < CLICK_GUARD_MS;
+
   const open = async () => {
+    if (tooSoon()) return;
     // On disk before anything opens: a popup is torn down as a tab takes focus.
     await track('banner_click', props);
     if (shown.action === 'url' && shown.url) {
       // Following the link is an answer too, as with the old promo card.
-      await dismissBanner(shown.id);
-      setDismissed(list => [...(list ?? []), shown.id]);
+      await forget(shown.id);
       await syncFromWorker();
       void chrome.tabs.create({ url: shown.url });
       return;
     }
     if (shown.action === 'vault') {
       onVault?.();
+      return;
+    }
+    if (shown.action === 'phone') {
+      // Not closed by the click: it goes once the accounts are moved, or by its cross.
+      onPhone?.();
       return;
     }
     if (shown.action === 'backup') {
@@ -114,12 +261,21 @@ export function ServerBanner({
   };
 
   const close = () => {
-    setDismissed(list => [...(list ?? []), shown.id]);
+    if (tooSoon()) return;
     void track('banner_close', props);
-    void dismissBanner(shown.id);
+    void forget(shown.id);
   };
 
-  const Icon = shown.action === 'backup' ? Cloud : shown.action === 'paywall' ? Sparkles : shown.action === 'vault' ? Lock : ArrowUpRight;
+  const Icon =
+    shown.action === 'backup'
+      ? Cloud
+      : shown.action === 'paywall'
+        ? Sparkles
+        : shown.action === 'vault'
+          ? Lock
+          : shown.action === 'phone'
+            ? Smartphone
+            : ArrowUpRight;
   // The backup and vault banners without words of their own speak in the
   // shipped ones — the vault's are VaultPrompt's, already in every language.
   const shipped =

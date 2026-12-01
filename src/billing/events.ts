@@ -54,6 +54,12 @@ export const EVENT_NAMES = [
   'site_warn',
   'site_warn_answer',
   'code_sites',
+  // Unlocking with a passkey (src/passkey/): one linked, or a ceremony that
+  // ended without a key — `mode` register/unlock, `reason` as a kind (no_prf,
+  // cancelled, wrong_key…), `left_behind` when a useless passkey was created.
+  // Never the passkey, its id or anything it unlocks.
+  'passkey_added',
+  'passkey_fail',
 ] as const;
 
 export type EventName = (typeof EVENT_NAMES)[number];

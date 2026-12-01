@@ -32,7 +32,7 @@ import { settingsFromChanges } from '@/utils/settings-watch';
 import { appearanceClass, cachedAppearance, readUiStyle, rememberAppearance, UI_STYLE_KEY } from '@/utils/appearance';
 import { addMultipleAccounts } from '@/utils/storage';
 import { readActiveGroup } from '@/utils/active-group';
-import { VaultLockedError } from '@/utils/vault';
+import { noteVaultActivity, VaultLockedError } from '@/utils/vault';
 import { foreignQrKind, generateRandomColor, isAuthenticatorQR, parseQRCode, qrFailureKey } from '@/utils/qr-parser';
 import { decodeQrFromImage } from '@/utils/qr-decode';
 import { toast } from '@/utils/ui-feedback';
@@ -367,6 +367,9 @@ export default function App({ embedded }: { embedded?: EmbeddedScanner }) {
         // does not have to be scanned again after paying.
         const single = parsed.type !== 'migration';
         const continuesBatch = !single && (parsed.batch?.index ?? 1) > 1;
+        // A code found and kept is the user at work, and this page has no other
+        // way to say so: account writes no longer count as activity.
+        await noteVaultActivity().catch(() => {});
         const result = await addWithLimit('scan', origin => addMultipleAccounts(accounts, origin, { continuesBatch }), {
           import: !single,
           hold: single ? accounts : undefined,

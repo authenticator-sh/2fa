@@ -68,7 +68,14 @@ export function CloudSyncIndicator({ language, onOpen }: { language: Language; o
   );
 }
 
-/** Lucide's cloud, drawn with what it says inside — this lucide has no cloud-check. */
+/**
+ * Lucide's cloud, drawn with what it says inside — this lucide has no cloud-check.
+ *
+ * Drawn at nine tenths of the box, with the stroke thickened back to match.
+ * At full size the cloud is as wide as the help icon's circle but flat, and
+ * with a mark inside it read as the one oversized icon in the header row.
+ */
+const CLOUD_SCALE = 0.9;
 function CloudMark({ state }: { state: 'ok' | 'syncing' | 'error' }) {
   const tone =
     state === 'error'
@@ -89,20 +96,22 @@ function CloudMark({ state }: { state: 'ok' | 'syncing' | 'error' }) {
       className={tone}
       aria-hidden="true"
     >
-      <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
-      {state === 'ok' && <path d="m8.5 13 2.5 2.5 4.5-4.5" />}
-      {state === 'error' && (
-        <>
-          <path d="M12 9.5v3" />
-          <path d="M12 15.5h.01" />
-        </>
-      )}
-      {state === 'syncing' && (
-        <>
-          <path d="M12 16v-5.5" />
-          <path d="m9.5 13 2.5-2.5 2.5 2.5" />
-        </>
-      )}
+      <g transform={`translate(12 12) scale(${CLOUD_SCALE}) translate(-12 -12)`} strokeWidth={2 / CLOUD_SCALE}>
+        <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+        {state === 'ok' && <path d="m8.5 13 2.5 2.5 4.5-4.5" />}
+        {state === 'error' && (
+          <>
+            <path d="M12 9.5v3" />
+            <path d="M12 15.5h.01" />
+          </>
+        )}
+        {state === 'syncing' && (
+          <>
+            <path d="M12 16v-5.5" />
+            <path d="m9.5 13 2.5-2.5 2.5 2.5" />
+          </>
+        )}
+      </g>
     </svg>
   );
 }

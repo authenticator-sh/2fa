@@ -677,15 +677,33 @@ export async function adoptBackupCode(typed: string, licenseKey?: string): Promi
     const mac = await macOf(content, keys.mac);
     const entitled = !!(await cloudBackupEntitlement());
     const complete = !newest || merged !== null;
+    // Nothing of its own to send: a merge that failed leaves nothing missing
+    // from the cloud, and saying "not synced" for it only sent a copy later.
+    let unsent = entitled && !complete && content.accounts.length > 0;
     if (entitled && complete && content.accounts.length > 0 && (await holdsSomethingNew(content.accounts, newest, keys))) {
       try {
         await upload(content, keys, mac);
         return merged;
       } catch (error) {
         console.warn('cloud backup: first copy from this browser failed', error);
+        // A refused code was forgotten by upload() itself; there is nothing to
+        // retry with until it is typed again.
+        const refused = error instanceof BillingApiError && (error.code === 'backup_off' || error.code === 'backup_wrong_code');
+        if (!refused) unsent = true;
       }
     }
-    // This list counts as sent even when nothing was: only a change made here
+    if (unsent) {
+      // This browser's accounts did not reach the cloud — the first copy failed,
+      // or the other devices' copy could not be brought in to compare with.
+      // Said so in the state: no mac to match, so the next open sends, and a
+      // failure time, so the retry waits its fifteen minutes and the status
+      // does not say "synced". Writing "counts as sent" here, as this used to,
+      // left those accounts out of every copy until something changed here.
+      await writeUploadState({ at: null, mac: null, kid: keys.kid, failedAt: Date.now(), rejectedKid: null });
+      return merged;
+    }
+    // Nothing of this browser's is missing from the cloud (or there is no Pro
+    // to send with): this list counts as sent, and only a change made here
     // afterwards sends one, never the next open on its own.
     await writeUploadState({ at: null, mac, kid: keys.kid, failedAt: null, rejectedKid: null });
     return merged;

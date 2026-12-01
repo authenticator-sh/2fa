@@ -16,7 +16,7 @@
 // else, who would never think to type the subdomain.
 
 import type { Account } from '@/types';
-import { publicSuffixLength } from './public-suffix';
+import { isHostingSuffix, publicSuffixLength } from './public-suffix';
 
 /** More than anyone needs, few enough that a pasted list cannot bloat a record. */
 export const MAX_SITES = 20;
@@ -32,8 +32,10 @@ function stripWww(host: string): string {
  * `WWW.Example.com.` — as the hostname it is stored under, or null when it is
  * not one.
  *
- * Refuses a bare public suffix (`co.uk`, `github.io`): tied to an account it
- * would claim every site under it, which is never what was meant.
+ * Refuses a bare registry suffix (`co.uk`, `go.kr`): it is not a website. A
+ * platform that hosts other people's pages is one (`wordpress.com`,
+ * `zendesk.com`, `github.io`) and is kept — but it covers only itself, never
+ * the customers under it; see coverage().
  */
 export function normalizeSite(input: unknown): string | null {
   if (typeof input !== 'string') return null;
@@ -57,7 +59,7 @@ export function normalizeSite(input: unknown): string | null {
   const labels = host.split('.');
   if (labels.some(label => !label)) return null;
   if (labels.length === 1) return host === 'localhost' ? host : null;
-  if (labels.length <= publicSuffixLength(labels)) return null;
+  if (labels.length <= publicSuffixLength(labels) && !isHostingSuffix(host)) return null;
   return host;
 }
 
@@ -87,9 +89,15 @@ export function pageHost(hostname: string): string {
  * How closely a site covers the page: the site's length when it is the page's
  * host or a parent of it, -1 when it does not cover it at all. Longer is more
  * specific, since a parent is always a suffix of its children.
+ *
+ * A hosting platform is the exception: `zendesk.com` tied to an account means
+ * Zendesk's own site, not evil.zendesk.com, which belongs to whoever signed up
+ * for it. Without this, a site typed in by hand before these platforms were
+ * told apart would hand the code to every customer of the platform, unasked.
  */
 function coverage(site: string, host: string): number {
   if (host === site) return site.length;
+  if (isHostingSuffix(site)) return -1;
   return host.endsWith(`.${site}`) ? site.length : -1;
 }
 

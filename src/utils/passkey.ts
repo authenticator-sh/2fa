@@ -21,8 +21,10 @@
 //    must therefore run these from a full extension page; src/passkey/ is that
 //    page, opened in its own small window by openPasskeyCeremony below.
 //
-// PRF support is uneven across platforms in 2026 — solid on Android, Windows 11
-// 25H2 and up, macOS 15+, iOS 18.4+, absent on Firefox for Android. Every entry
+// PRF support is uneven across platforms in 2026 — solid on Android, macOS 15+,
+// iOS 18.4+; Windows Hello only from the February 2026 cumulative update
+// (KB5077181: 24H2 build 26100.7840+, 25H2 26200.7840+), and not on every PC
+// even then; absent on Firefox for Android. Every entry
 // point here reports "not available" rather than throwing, because the setting
 // that offers this has to be able to hide itself.
 
@@ -79,11 +81,24 @@ export class PasskeyCancelledError extends Error {
   }
 }
 
-/** No PRF output came back, so there is nothing to wrap a key with. */
+/**
+ * No PRF output came back, so there is nothing to wrap a key with.
+ *
+ * The usual cause is Windows Hello on a Windows 11 build from before the
+ * February 2026 cumulative update, which never does PRF: the prompt asks for
+ * the PIN, succeeds, and returns nothing to unlock with.
+ *
+ * `leftBehind`: the passkey was already created when this was found out, so the
+ * authenticator now holds one that opens nothing. WebAuthn gives a page no way
+ * to delete it; the user can, in the operating system's passkey list.
+ */
 export class PasskeyNoPrfError extends Error {
-  constructor() {
+  readonly leftBehind: boolean;
+
+  constructor(leftBehind = false) {
     super('This authenticator did not return a PRF result');
     this.name = 'PasskeyNoPrfError';
+    this.leftBehind = leftBehind;
   }
 }
 
@@ -204,11 +219,20 @@ export async function registerPasskey(prfSalt: string, label: string): Promise<R
   // an assertion against it would prompt the user a second time only to fail,
   // and would leave a useless passkey behind either way.
   if (results?.prf && results.prf.enabled === false) {
-    throw new PasskeyNoPrfError();
+    throw new PasskeyNoPrfError(true);
   }
 
-  const prfOutput = await evaluatePrf(credentialId, prfSalt);
-  return { credentialId, prfOutput };
+  try {
+    const prfOutput = await evaluatePrf(credentialId, prfSalt);
+    return { credentialId, prfOutput };
+  } catch (error) {
+    // The passkey exists by now either way. Said so, because the page tells the
+    // user where to remove it — otherwise every retry adds another dead one.
+    if (error instanceof PasskeyNoPrfError || error instanceof PasskeyUnsupportedError) {
+      throw new PasskeyNoPrfError(true);
+    }
+    throw error;
+  }
 }
 
 /**

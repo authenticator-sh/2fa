@@ -68,8 +68,20 @@ export function popupSizeStyle(size: PopupSize): CSSProperties {
  * panel are the other way round: the user drags their edges, and a document
  * still insisting on 400px would paint a narrow column against an empty
  * background. There they fill whatever they are given.
+ *
+ * `full` asks the popup for its greatest height (fullPopupStyle below).
  */
-export function rootSizeStyle(host: AppHost, size: PopupSize): CSSProperties {
-  if (host === 'popup') return popupSizeStyle(size);
+export function rootSizeStyle(host: AppHost, size: PopupSize, full = false): CSSProperties {
+  if (host === 'popup') return full ? fullPopupStyle(size) : popupSizeStyle(size);
   return { width: '100vw', height: '100vh' };
+}
+
+/**
+ * The popup held at its greatest height, whatever is in it. For Settings: its
+ * tabs are of very different lengths, and a popup sized by its document grew
+ * and shrank by up to 100px under the pointer on every change of tab.
+ */
+function fullPopupStyle(size: PopupSize): CSSProperties {
+  const { width, maxHeight } = POPUP_SIZES[size];
+  return { width, minHeight: maxHeight, maxHeight };
 }

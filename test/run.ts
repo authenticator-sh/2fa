@@ -25,6 +25,7 @@ const suites = [
   ['cloud backup', () => import('./cloud-backup.test')],
   ['cloud sync between devices', () => import('./cloud-sync.test')],
   ['review prompt', () => import('./review-prompt.test')],
+  ['the dot on the toolbar icon', () => import('./update-badge.test')],
   ['backup reminder', () => import('./backup-reminder.test')],
   ['time sync', () => import('./time-sync.test')],
   ['wrong clocks', () => import('./clock.test')],
@@ -52,6 +53,7 @@ const suites = [
   ['why a camera is refused', () => import('./camera-denial.test')],
   ['what is wrong with a refused secret', () => import('./secret-problem.test')],
   ['the store listing against the manifest', () => import('./listing.test')],
+  ['what the 2026-11-25 audit found', () => import('./audit-fixes.test')],
 ] as const;
 
 for (const [name, load] of suites) {

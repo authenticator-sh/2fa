@@ -104,6 +104,25 @@ export async function run(): Promise<void> {
   const cap = await c.checkSite('examplebank-secure.com', BANK, [BANK]);
   check('the warning names where it was used', cap?.like === 'examplebank.com' && cap.basis === 'site', JSON.stringify(cap));
 
+  scenario('A customer of a hosting platform is judged as its own site');
+  // zendesk.com is on the list of well-known real services; a page a customer
+  // put under it is not Zendesk, and gets no pass for the address.
+  check('paypa1.zendesk.com is caught for PayPal', (await kind('paypa1.zendesk.com', PAYPAL)) === 'homoglyph');
+  check('github-login.atlassian.net is caught for GitHub', (await kind('github-login.atlassian.net', GITHUB)) === 'lure');
+  for (const host of ['acme.zendesk.com', 'evil.atlassian.net', 'support.zendesk.com', 'www.zendesk.com', 'zendesk.com', 'wordpress.com']) {
+    check(`${host}: quiet`, (await kind(host, GITHUB)) === null);
+  }
+  // A customer called "support" or "login" is not a name anything imitates.
+  await s.recordAccountUsage('support.zendesk.com', 'zd', 'site');
+  await s.recordAccountUsage('login.vercel.app', 'zd', 'site');
+  const ZD = acc('zd', 'ZD');
+  for (const host of ['support-team.example.com', 'login-secure.example.com', 'secure-login.net', 'support.example.org']) {
+    check(`${host} after a code on support.zendesk.com: quiet`, (await kind(host, ZD, [ZD])) === null);
+  }
+  await s.recordAccountUsage('acmecorp.zendesk.com', 'ac', 'site');
+  const AC = acc('ac', 'AC');
+  check('a customer with a name of its own is still protected', (await kind('acmecorp-login.zendesk.com', AC, [AC])) === 'lure');
+
   scenario('“It’s the real site” is remembered');
   check('warned before', (await kind('github-login.com', GITHUB)) === 'lure');
   await c.trustSite('github-login.com', 'gh');

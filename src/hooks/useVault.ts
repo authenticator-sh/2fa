@@ -152,8 +152,9 @@ export function useVault() {
     [refresh]
   );
 
+  // "Lock now": every open page, not only this one (vault.lock).
   const lock = useCallback(async () => {
-    await lockVault();
+    await lockVault({ everywhere: true });
     await refresh();
   }, [refresh]);
 

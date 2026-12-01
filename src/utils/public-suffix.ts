@@ -14,10 +14,15 @@
 //   and the one exception among them.
 // - From the PRIVATE section, only hosting platforms people actually sign in
 //   through or get phished from: one tenant per subdomain, and a tenant is not
-//   its neighbour.
+//   its neighbour. The second paragraph of that block was added on 2026-12-01
+//   and checked against version 2026-11-29_08-21-45_UTC (commit a41d7641).
 //
 // The whole list is about 10,000 rules and 330 KB; this is the part that
 // decides something for the sites a 2FA code is typed into.
+//
+// One block below is NOT from the list: SHARED_BRAND_DOMAINS, services that
+// hand each customer a subdomain of the domain that carries their own name
+// and never registered it as a suffix. It is kept by hand; see the note there.
 
 /** Second-level labels that are public suffixes, keyed by their TLD. */
 const ICANN_SECOND_LEVEL: Record<string, string> = {
@@ -235,18 +240,65 @@ const PRIVATE_SUFFIXES = `
   repl.co replit.dev deno.dev surge.sh ngrok.io ngrok.app ngrok-free.app
   hf.space streamlit.app lovable.app csb.app supabase.co translate.goog
   duckdns.org dyndns.org no-ip.org ddns.net
+
+  notion.site figma.site my.canva.site gitbook.io wixstudio.com square.site
+  replit.app
 `;
 
-let suffixes: Set<string> | null = null;
+/**
+ * Services that give every customer a subdomain of their own brand's domain.
+ *
+ * None of these is in the Public Suffix List, and each matters more than the
+ * platforms above, because the domain spells the service's name: an account
+ * issued by "Atlassian" read as belonging on evil.atlassian.net, a page any
+ * other Atlassian customer can open in a minute, and insert-code typed its
+ * live code there unasked. zendesk.com, tumblr.com and the rest the same way.
+ * Reported 2026-12-01.
+ *
+ * What belongs here: signing up, free or on a trial, gets anyone a hostname
+ * directly under the domain with a page of their own on it. What does not:
+ * a domain whose subdomains are the service's own (accounts.google.com), and
+ * one where a customer gets a subdomain but no page of their own to put on it
+ * (a Slack workspace, an Okta org) — there the name match is the service
+ * talking, and asking would cost every first sign-in for nothing.
+ *
+ * The domain itself stays what it was: wordpress.com is still WordPress.
+ */
+const SHARED_BRAND_DOMAINS = `
+  atlassian.net zendesk.com freshdesk.com service-now.com sharepoint.com
+  grafana.net tumblr.com wordpress.com substack.com itch.io gumroad.com
+  squarespace.com
+  auth0.com us.auth0.com eu.auth0.com au.auth0.com jp.auth0.com ca.auth0.com
+  uk.auth0.com
+`;
+
+let hosting: Set<string> | null = null;
+let registry: Set<string> | null = null;
 
 /** Built on first use rather than at import: the service worker may never ask. */
-function suffixSet(): Set<string> {
-  if (suffixes) return suffixes;
-  suffixes = new Set(PRIVATE_SUFFIXES.split(/\s+/).filter(Boolean));
+function hostingSet(): Set<string> {
+  hosting ??= new Set(`${PRIVATE_SUFFIXES} ${SHARED_BRAND_DOMAINS}`.split(/\s+/).filter(Boolean));
+  return hosting;
+}
+
+function registrySet(): Set<string> {
+  if (registry) return registry;
+  registry = new Set();
   for (const [tld, labels] of Object.entries(ICANN_SECOND_LEVEL)) {
-    for (const label of labels.split(' ')) suffixes.add(`${label}.${tld}`);
+    for (const label of labels.split(' ')) registry.add(`${label}.${tld}`);
   }
-  return suffixes;
+  return registry;
+}
+
+/** The longest rule of two labels or more that `labels` ends with, if any. */
+function longestRule(labels: readonly string[]): { length: number; hosting: boolean } | null {
+  // Longest match wins, as in the list's own algorithm.
+  for (let length = Math.min(labels.length, 4); length >= 2; length -= 1) {
+    const candidate = labels.slice(-length).join('.');
+    if (hostingSet().has(candidate)) return { length, hosting: true };
+    if (registrySet().has(candidate)) return { length, hosting: false };
+  }
+  return null;
 }
 
 /**
@@ -254,15 +306,39 @@ function suffixSet(): Set<string> {
  * TLD, more for the rules above.
  */
 export function publicSuffixLength(labels: readonly string[]): number {
-  const set = suffixSet();
-  // Longest match wins, as in the list's own algorithm.
-  for (let length = Math.min(labels.length, 4); length >= 2; length -= 1) {
-    const candidate = labels.slice(-length).join('.');
-    if (set.has(candidate)) return length;
-  }
+  const rule = longestRule(labels);
+  if (rule) return rule.length;
   const tld = labels[labels.length - 1];
   if (labels.length >= 2 && WILDCARD_TLDS.includes(tld)) {
     return WILDCARD_EXCEPTIONS.includes(labels.slice(-2).join('.')) ? 1 : 2;
   }
   return 1;
+}
+
+function labelsOf(hostname: string): string[] {
+  return hostname.toLowerCase().split('.').filter(Boolean);
+}
+
+/**
+ * Whether the hostname is a platform that hosts other people's pages, exactly:
+ * github.io, zendesk.com. Not co.uk — that is a registry, and not a website.
+ */
+export function isHostingSuffix(hostname: string): boolean {
+  const labels = labelsOf(hostname);
+  const rule = longestRule(labels);
+  return !!rule && rule.hosting && rule.length === labels.length;
+}
+
+/**
+ * Whether the hostname is one customer's corner of such a platform:
+ * evil.github.io, acme.zendesk.com, and anything under them.
+ *
+ * What sets these apart is who picked the name. `paypal.com` is PayPal's
+ * because a registry says so; `paypal.pages.dev` is whoever typed "paypal"
+ * into a form first.
+ */
+export function isTenantHost(hostname: string): boolean {
+  const labels = labelsOf(hostname);
+  const rule = longestRule(labels);
+  return !!rule && rule.hosting && rule.length < labels.length;
 }

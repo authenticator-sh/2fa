@@ -655,7 +655,13 @@ export async function run(): Promise<void> {
       { id: 'pro-9', action: 'paywall', place: 'accounts', text: { lang: 'en', title: 'a', cta: 'b' } },
       { id: 'x', action: 'popup', place: 'settings' },
     ]);
-    check('a list carries one banner per place, the first for each', two.map(b => b.id).join() === 'backup,vault-1');
+    check('a list keeps every banner it can read, in order', two.map(b => `${b.id}@${b.place}`).join() === 'backup@settings,vault-1@accounts,pro-9@accounts');
+    const twice = readAll([
+      { id: 'iphone', action: 'phone', place: 'accounts', text: { lang: 'en', title: 'a', cta: 'b' } },
+      { id: 'iphone', action: 'phone', place: 'settings', text: { lang: 'en', title: 'a', cta: 'b' } },
+      { id: 'iphone', action: 'phone', place: 'settings', text: { lang: 'en', title: 'c', cta: 'd' } },
+    ]);
+    check('one id in both places, but once in each', twice.map(b => `${b.id}@${b.place}`).join() === 'iphone@accounts,iphone@settings' && twice[1]!.text?.title === 'a');
     const url = read({ id: 'pm-1', action: 'url', place: 'accounts', url: 'https://chromewebstore.google.com/detail/pm', text: { lang: 'en', title: 'Try it', cta: 'Open' } });
     check('a url banner on an allowed host is kept', url?.url === 'https://chromewebstore.google.com/detail/pm' && url.place === 'accounts');
     check('a url banner elsewhere is dropped whole', read({ id: 'x', action: 'url', place: 'accounts', url: 'https://evil.example/', text: { lang: 'en', title: 'a', cta: 'b' } }) === null);
@@ -667,7 +673,7 @@ export async function run(): Promise<void> {
     check('a vault banner is kept, without a paywall pair', vaultRead?.action === 'vault' && vaultRead.text?.paywall_title === null);
     check('and without words of its own', read({ id: 'vault-1', action: 'vault', place: 'accounts', text: null })?.text === null);
 
-    const ctx = { place: 'settings' as const, language: 'en', offersBackup: true, canBuy: true, offersVault: false, dismissed: [] as string[] };
+    const ctx = { place: 'settings' as const, language: 'en', offersBackup: true, canBuy: true, offersVault: false, offersPhone: false, dismissed: [] as string[] };
     const shipped = banner.SHIPPED_BANNER;
     check('the backup banner shows where backup is offered', banner.bannerToShow(shipped, ctx)?.id === 'backup');
     check('not where it is not', banner.bannerToShow(shipped, { ...ctx, offersBackup: false }) === null);
@@ -684,7 +690,20 @@ export async function run(): Promise<void> {
     check('then in the shipped words', banner.bannerToShow(vault, { ...onAccounts, offersVault: true })?.text === null);
     check('its words only in the language on screen', banner.bannerToShow({ ...vault, text: { ...pro.text } }, { ...onAccounts, offersVault: true })?.text === null);
     check('each place shows its own banner from the list', banner.pickBanner(two, ctx)?.id === 'backup' && banner.pickBanner(two, { ...onAccounts, offersVault: true })?.id === 'vault-1');
-    check('and nothing where its banner is not offered', banner.pickBanner(two, onAccounts) === null);
+    check('or else the next one there that can show', banner.pickBanner(two, onAccounts)?.id === 'pro-9');
+    check('and nothing where none can', banner.pickBanner(two, { ...onAccounts, canBuy: false }) === null);
+
+    const phoneRead = read({ id: 'iphone-1', action: 'phone', place: 'accounts', url: 'https://www.authenticator.sh/iphone', text: { lang: 'en', eyebrow: 'New: iPhone app', title: 'Codes on your iPhone too', cta: 'Put them on iPhone', paywall_title: 'A', paywall_body: 'B' } });
+    check('a phone banner is kept, without an address or a paywall pair', phoneRead?.action === 'phone' && phoneRead.url === null && phoneRead.text?.paywall_title === null);
+    const phone = { id: 'iphone-1', action: 'phone' as const, place: 'accounts' as const, url: null, text: { ...pro.text, lang: 'en' } };
+    check('a phone banner shows only where a phone app is offered', banner.bannerToShow(phone, onAccounts) === null);
+    check('then in its own words', banner.bannerToShow(phone, { ...onAccounts, offersPhone: true })?.text?.title === 'Pro');
+    check('and never without words in the language on screen', banner.bannerToShow({ ...phone, text: null }, { ...onAccounts, offersPhone: true }) === null && banner.bannerToShow(phone, { ...onAccounts, language: 'fr', offersPhone: true }) === null);
+    const settingsList = [shipped, { ...phone, place: 'settings' as const }];
+    check('in Settings after backup: backup where it is offered', banner.pickBanner(settingsList, { ...ctx, offersPhone: true })?.id === 'backup');
+    check('the phone banner to the rest', banner.pickBanner(settingsList, { ...ctx, offersBackup: false, offersPhone: true })?.id === 'iphone-1');
+    check('and to those who closed backup', banner.pickBanner(settingsList, { ...ctx, offersPhone: true, dismissed: ['backup'] })?.id === 'iphone-1');
+    check('closed over the list, it is closed in Settings too', banner.pickBanner(settingsList, { ...ctx, offersBackup: false, offersPhone: true, dismissed: ['iphone-1'] }) === null);
 
     await resetState();
     await banner.dismissBanner('pro-1');

@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { Eye, EyeOff, Plus, X } from 'lucide-react';
+import { Eye, EyeOff, Plus, QrCode, X } from 'lucide-react';
 import type { Account } from '@/types';
 import { ModalHeader } from './ModalHeader';
 import { GroupInput } from './GroupInput';
@@ -19,9 +19,11 @@ interface EditAccountModalProps {
   accounts?: Pick<Account, 'id' | 'secret'>[];
   /** The page the popup was opened on, offered as a one-click site. */
   currentHost?: string | null;
+  /** Shows the account's own QR code, as saved — not what is typed here. */
+  onShowQr?: (account: Account) => void;
 }
 
-export function EditAccountModal({ account, onClose, onSave, language, groups = [], accounts = [], currentHost = null }: EditAccountModalProps) {
+export function EditAccountModal({ account, onClose, onSave, language, groups = [], accounts = [], currentHost = null, onShowQr }: EditAccountModalProps) {
   const t = createT(language);
   const ids = useId();
   const [name, setName] = useState(account.name);
@@ -234,6 +236,20 @@ export function EditAccountModal({ account, onClose, onSave, language, groups = 
                     {showSecret ? <EyeOff size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
                   </button>
                 </div>
+              )}
+              {/* Beside the key because it is the key: whoever came here to
+                  copy it into another app wanted this instead. In words, not
+                  one more icon in the field — nobody guesses that a QR glyph
+                  there shows the account rather than scans one. */}
+              {!secretEditable && onShowQr && (
+                <button
+                  type="button"
+                  onClick={() => onShowQr(account)}
+                  className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-accent-600 hover:underline dark:text-accent-300"
+                >
+                  <QrCode size={13} aria-hidden />
+                  {t('transfer.oneButton')}
+                </button>
               )}
             </div>
 

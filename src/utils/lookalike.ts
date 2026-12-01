@@ -28,7 +28,7 @@
 
 import type { Account } from '@/types';
 import { KNOWN_REAL_DOMAINS } from './known-domains';
-import { publicSuffixLength } from './public-suffix';
+import { isTenantHost, publicSuffixLength } from './public-suffix';
 
 export type LookalikeKind = 'homoglyph' | 'typo' | 'lure' | 'embedded';
 
@@ -212,10 +212,19 @@ function splitHost(hostname: string): SplitHost | null {
   return { sub: labels.slice(0, at), core: labels[at], domain: labels.slice(at).join('.') };
 }
 
-/** A site reference: the registrable domain of a host the account belongs on. */
+/**
+ * A site reference: the registrable domain of a host the account belongs on.
+ *
+ * Not for a customer of a hosting platform whose name is a word every fake
+ * uses: an account used on support.zendesk.com or login.vercel.app would
+ * otherwise make "support-team.example" and "login-secure.example" imitations
+ * of it. On a domain of its own such a name is a brand (login.gov); under a
+ * platform it is just what the customer called their corner.
+ */
 function siteReference(host: string): Reference | null {
   const split = splitHost(decodeHost(host));
   if (!split || norm(split.core).length < NAME_MIN) return null;
+  if (isTenantHost(split.domain) && (GENERIC.has(split.core) || LURES.has(split.core))) return null;
   return { core: split.core, domain: split.domain, display: split.domain, basis: 'site' };
 }
 

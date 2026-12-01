@@ -9,7 +9,7 @@
 
 import type { Account } from '@/types';
 import { getAccounts } from '@/utils/storage';
-import { VaultLockedError } from '@/utils/vault';
+import { noteVaultActivity, VaultLockedError } from '@/utils/vault';
 import { getFillCandidate, hostnameOf, recordAccountUsage } from '@/utils/suggestions';
 import { checkSite, countCodeUse } from '@/utils/site-check';
 import { loadTimeOffset, tryGenerateTOTP } from '@/utils/totp';
@@ -158,6 +158,11 @@ export function startQuickFill(invocation: Invocation): Promise<void> {
  */
 export async function runQuickFill(invocation: Invocation, panel: Promise<boolean> | null = null): Promise<void> {
   const t = await translator();
+
+  // The shortcut or the menu item is the user at the keyboard, so it counts as
+  // activity — account reads themselves no longer do (storage.requireKeys).
+  // Past the deadline this locks instead, and the read below then hands over.
+  await noteVaultActivity().catch(() => {});
 
   let accounts: Account[];
   try {

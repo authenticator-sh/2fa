@@ -15,7 +15,7 @@ export const BANNER_URL_HOSTS = ['authenticator.sh', 'www.authenticator.sh', 'ch
 /** What a policy from before the banner was the server's means: cloud backup, top of Settings, shipped words. */
 export const SHIPPED_BANNER: Banner = { id: 'backup', action: 'backup', place: 'settings', url: null, text: null };
 
-const DISMISSED_KEY = 'bannersDismissed';
+export const DISMISSED_KEY = 'bannersDismissed';
 /** 1.15.0 before banners were the server's kept one flag, for the backup banner. */
 const LEGACY_DISMISSED_KEY = 'cloudBackupBannerDismissed';
 
@@ -42,7 +42,8 @@ export function readBanner(value: unknown): Banner | null {
   if (!value || typeof value !== 'object') return null;
   const v = value as Record<string, unknown>;
   if (typeof v.id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(v.id)) return null;
-  const action = v.action === 'backup' || v.action === 'paywall' || v.action === 'url' || v.action === 'vault' ? v.action : null;
+  const action =
+    v.action === 'backup' || v.action === 'paywall' || v.action === 'url' || v.action === 'vault' || v.action === 'phone' ? v.action : null;
   const place = v.place === 'accounts' ? 'accounts' : v.place === 'settings' || v.place === undefined ? 'settings' : null;
   if (!action || !place) return null;
   const url = action === 'url' ? safeBannerUrl(v.url) : null;
@@ -72,15 +73,16 @@ export function readBanner(value: unknown): Banner | null {
 
 /**
  * policy.banner as a list: a single banner or a list of them, each parsed on
- * its own so one malformed entry costs only itself. A second banner for a
- * place already taken is dropped; the server never sends one.
+ * its own so one malformed entry costs only itself. In order: a place shows
+ * the first it can (pickBanner), so a list reads "this, or else that". One id
+ * may stand in both places — closing it closes both — but only once in each.
  */
 export function readBanners(value: unknown): Banner[] {
   const list = Array.isArray(value) ? value.slice(0, 10) : value ? [value] : [];
   const out: Banner[] = [];
   for (const entry of list) {
     const banner = readBanner(entry);
-    if (banner && !out.some(b => b.place === banner.place || b.id === banner.id)) out.push(banner);
+    if (banner && !out.some(b => b.place === banner.place && b.id === banner.id)) out.push(banner);
   }
   return out;
 }
@@ -94,6 +96,8 @@ export interface BannerContext {
   canBuy: boolean;
   /** Accounts on screen, no password protection, and no VaultPrompt asking the same. */
   offersVault: boolean;
+  /** Accounts here, a phone app to get (not lite, not the phone app itself), and none moved to a phone yet. */
+  offersPhone: boolean;
   dismissed: readonly string[];
 }
 
@@ -109,6 +113,7 @@ export function bannerToShow(banner: Banner | null, ctx: BannerContext): Banner 
   if (banner.action === 'vault') return ctx.offersVault ? { ...banner, text } : null;
   if (!text) return null;
   if (banner.action === 'paywall') return ctx.canBuy ? { ...banner, text } : null;
+  if (banner.action === 'phone') return ctx.offersPhone ? { ...banner, text } : null;
   return banner.url ? { ...banner, text } : null;
 }
 

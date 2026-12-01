@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { LifeBuoy } from 'lucide-react';
 import { LanguageSelector } from '@/components/LanguageSelector';
 import { createT, type Language } from '@/utils/i18n';
@@ -20,9 +21,14 @@ interface SupportFooterProps {
   language: Language;
   /** Given by the popup; the scanner and passkey pages follow its choice. */
   onLanguageChange?: (lang: Language) => void;
+  /**
+   * Something for the far end in place of the language: Settings puts the
+   * version there, where it shows under every tab.
+   */
+  end?: ReactNode;
 }
 
-export function SupportFooter({ language, onLanguageChange }: SupportFooterProps) {
+export function SupportFooter({ language, onLanguageChange, end }: SupportFooterProps) {
   const t = createT(language);
 
   const linkClass =
@@ -37,6 +43,7 @@ export function SupportFooter({ language, onLanguageChange }: SupportFooterProps
       {onLanguageChange && (
         <LanguageSelector language={language} onLanguageChange={onLanguageChange} className={linkClass} />
       )}
+      {end && <div className="ms-auto min-w-0">{end}</div>}
     </div>
   );
 }

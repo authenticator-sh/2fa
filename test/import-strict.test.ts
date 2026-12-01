@@ -268,6 +268,11 @@ export async function run(): Promise<void> {
   const msQr = 'phonefactor://activate_account?code=123456789&url=https%3A%2F%2Fexample.invalid';
   check("Microsoft's setup code says which link to click", qr.qrFailureKey(msQr) === 'addAccount.errorMicrosoftQr' && qr.qrFailureKind(msQr) === 'microsoft');
   check('a web address is "web"', qr.foreignQrKind('https://example.com/login') === 'web');
+  // `web` in 1.16.3 was all three of these.
+  check('an app store link is "web_store"', qr.foreignQrKind('https://apps.apple.com/app/id123') === 'web_store' && qr.foreignQrKind('https://play.google.com/store/apps/details?id=x') === 'web_store' && qr.foreignQrKind('https://acme.onelink.me/abc') === 'web_store');
+  check('a look-alike of a store is not', qr.foreignQrKind('https://notplay.google.com.example.org/') === 'web' && qr.foreignQrKind('https://example.com/apps.apple.com') === 'web');
+  check('a web address carrying a key or an otpauth link is "web_key"', qr.foreignQrKind(`https://example.com/2fa?secret=${SECRET}`) === 'web_key' && qr.foreignQrKind('https://example.com/qr?uri=otpauth%3A%2F%2Ftotp%2Fa') === 'web_key');
+  check('a web address with some other "secret" is not', qr.foreignQrKind('https://example.com/reset?secret=abc') === 'web');
   check('another app\'s link is "app"', qr.foreignQrKind('WIFI:S:home;T:WPA;;') === 'app' && qr.foreignQrKind('oktaverify://x') === 'okta');
   check('plain words are "text", nothing is "empty"', qr.foreignQrKind('hello there') === 'text' && qr.foreignQrKind('  ') === 'empty');
   check('one of ours has no foreign kind', qr.qrFailureKind('otpauth://totp/a?secret=!') === undefined);

@@ -41,7 +41,7 @@ interface CloudBackupSettingsProps {
   onRestored: () => void;
 }
 
-interface LocalState {
+export interface LocalState {
   entitlement: Entitlement | null;
   /**
    * Any Pro at all — also a license signed before cloud backup existed, which
@@ -68,7 +68,7 @@ type Server =
 
 type RestoreOptions = { typed?: string; licenseKey?: string };
 
-async function readLocal(): Promise<LocalState> {
+export async function readCloudBackupLocal(): Promise<LocalState> {
   const install = await readInstall();
   const policy = install ? await readPolicy(install.id) : null;
   const [entitlement, anyPro, code, upload, pending] = await Promise.all([
@@ -91,12 +91,13 @@ async function readLocal(): Promise<LocalState> {
 
 /**
  * This install's side of cloud backup, kept current as billing or the backup
- * changes. Shared with the banner over Settings, so the two decide alike.
+ * changes. The banners read it too (readCloudBackupLocal, ServerBanner), so the
+ * two decide alike.
  */
 export function useCloudBackupLocal(): [LocalState | null, () => void] {
   const [local, setLocal] = useState<LocalState | null>(null);
   const refreshLocal = useCallback(() => {
-    void readLocal().then(setLocal);
+    void readCloudBackupLocal().then(setLocal);
   }, []);
   useEffect(() => {
     refreshLocal();

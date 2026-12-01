@@ -7,7 +7,7 @@ import { createT, type Language } from '@/utils/i18n';
 import { getAccounts } from '@/utils/storage';
 import { buildTransferCodes, type TransferPlan } from '@/utils/transfer-qr';
 import { drawQR, type QRDrawing } from '@/utils/qr-encode';
-import { phoneAppUrl } from '@/utils/phone-app';
+import { markPhoneMoved, phoneAppUrl } from '@/utils/phone-app';
 
 interface TransferModalProps {
   language: Language;
@@ -318,7 +318,19 @@ export function TransferModal({ language, onClose }: TransferModalProps) {
                     {t('transfer.prev')}
                   </button>
                 )}
-                <button type="button" onClick={() => (last ? setFinished(true) : setIndex(index + 1))} className={primary}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!last) {
+                      setIndex(index + 1);
+                      return;
+                    }
+                    setFinished(true);
+                    // The iPhone banner over the list stops asking (ServerBanner).
+                    void markPhoneMoved();
+                  }}
+                  className={primary}
+                >
                   {last ? <Check size={16} /> : null}
                   {last ? t('transfer.done') : t('transfer.next')}
                   {last ? null : <ChevronRight size={16} className="rtl:rotate-180" />}

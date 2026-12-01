@@ -31,6 +31,19 @@ export const BILLING_KEYS = {
   licenseKey: 'billingKey',
   /** When the server last answered with a policy that verified (ms, this machine's clock). */
   verifiedAt: 'billingVerifiedAt',
+  /**
+   * The key "Remove Pro from this device" took off this install, normalised.
+   * Another profile puts its key back into sync every day, and this one used
+   * to pick it up the next day and take the freed seat again (audit
+   * 2026-11-25). Not taken from sync again until it is typed in here.
+   */
+  removedKey: 'billingRemovedKey',
+  /**
+   * The key Pro came through sync with on this install, kept only so "Remove
+   * Pro from this device" can remember it: by then sync may be empty (a second
+   * profile removed it first) and the key known nowhere else here.
+   */
+  keyFromSync: 'billingKeyFromSync',
 } as const;
 
 export const BILLING_SYNC_KEYS = {
@@ -537,6 +550,29 @@ export function normalizeLicenseKey(input: string): string | null {
 export function licenseKeyHint(key: string | null): string | null {
   const body = key === null ? null : normalizeLicenseKey(key);
   return body ? body.slice(-4) : null;
+}
+
+/** Remember the key removed from this install, so sync does not bring it back. */
+export async function rememberRemovedKey(key: string | null): Promise<void> {
+  const body = key === null ? null : normalizeLicenseKey(key);
+  if (body) await chrome.storage.local.set({ [BILLING_KEYS.removedKey]: body }).catch(() => {});
+}
+
+/** What "Remove Pro" should remember: the key held here, the one Pro came through sync with, or sync's. */
+export async function keyToRemember(): Promise<string | null> {
+  const fromSync = await localGet<string>(BILLING_KEYS.keyFromSync);
+  return (await readLocalLicenseKey()) ?? (typeof fromSync === 'string' ? fromSync : null) ?? (await readSyncedLicenseKey());
+}
+
+/** Typed in here again: the person wants it back. */
+export async function forgetRemovedKey(): Promise<void> {
+  await chrome.storage.local.remove(BILLING_KEYS.removedKey).catch(() => {});
+}
+
+/** Whether `key` is the one "Remove Pro from this device" took off this install. */
+export async function wasRemovedHere(key: string): Promise<boolean> {
+  const removed = await localGet<string>(BILLING_KEYS.removedKey);
+  return typeof removed === 'string' && removed === normalizeLicenseKey(key);
 }
 
 export async function readSyncedLicenseKey(): Promise<string | null> {

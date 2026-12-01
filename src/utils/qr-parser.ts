@@ -521,15 +521,41 @@ export function qrFailureKey(text: string, error?: unknown): TranslationKey {
  * from numbers.
  *
  * Only ever the kind: the text of a scanned code is never shown or sent.
+ *
+ * A week of 1.16.3 (17–24 Nov 2026, 234 installs refused in the popup): web
+ * 168, app 29, text 19, okta 1, microsoft none. Seven in ten are a web
+ * address, and three in ten of those go on to add an account — but a web
+ * address is anything, and which sentence would help depends on what. Two
+ * things can be told apart without the address leaving the device: a link to
+ * an app store or an app-link service (`web_store`: the QR that offers the
+ * site's own app, beside the one that sets up 2FA), and a web address that
+ * carries a key or an otpauth link inside it (`web_key`: one this app could
+ * have read). The three add up to the old `web`.
  */
-export type ForeignQrKind = 'microsoft' | 'okta' | 'web' | 'app' | 'text' | 'empty';
+export type ForeignQrKind = 'microsoft' | 'okta' | 'web_store' | 'web_key' | 'web' | 'app' | 'text' | 'empty';
+
+/** Where a QR sends a phone to get an app: the stores, and the services that redirect to them. */
+const APP_HOST = /(^|\.)(apps\.apple\.com|itunes\.apple\.com|play\.google\.com|appgallery\.huawei\.com|apps\.microsoft\.com|onelink\.me|app\.link|page\.link)$/;
+
+function webQrKind(value: string): 'web_store' | 'web_key' | 'web' {
+  if (/otpauth(-migration)?(:|%3a)/i.test(value)) return 'web_key';
+  try {
+    const url = new URL(value);
+    const secret = url.searchParams.get('secret');
+    if (secret && isUsableSecret(secret) && cleanSecret(secret).length >= 16) return 'web_key';
+    if (APP_HOST.test(url.hostname.toLowerCase())) return 'web_store';
+  } catch {
+    // Not an address a browser would open either.
+  }
+  return 'web';
+}
 
 export function foreignQrKind(text: string): ForeignQrKind {
   const value = String(text ?? '').trim();
   if (!value) return 'empty';
   if (/^phonefactor:\/\//i.test(value)) return 'microsoft';
   if (/^oktaverify:\/\//i.test(value)) return 'okta';
-  if (/^https?:\/\//i.test(value)) return 'web';
+  if (/^https?:\/\//i.test(value)) return webQrKind(value);
   if (/^[a-z][a-z0-9+.-]{1,31}:/i.test(value)) return 'app';
   return 'text';
 }

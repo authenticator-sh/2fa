@@ -130,25 +130,25 @@ async function fetchCloudflareTrace(signal: AbortSignal): Promise<number> {
   return compensateWholeSecond(ms);
 }
 
-async function fetchTimeApiIo(signal: AbortSignal): Promise<number> {
-  const response = await fetch('https://timeapi.io/api/time/current/zone?timeZone=UTC', {
+// time.now, the service that carries on the World Time API's format. It took
+// timeapi.io's place on 2026-12-01: that host had been answering 502 or taking
+// four to eight seconds — past FETCH_TIMEOUT_MS — for at least a week, on both
+// of its endpoints, which left the pool at two and one outage away from doing
+// nothing. Milliseconds here are real, so no half-second nudge.
+async function fetchTimeNow(signal: AbortSignal): Promise<number> {
+  const response = await fetch('https://time.now/developer/api/timezone/Etc/UTC', {
     cache: 'no-store',
     signal,
   });
-  if (!response.ok) throw new Error(`timeapi.io ${response.status}`);
+  if (!response.ok) throw new Error(`time.now ${response.status}`);
   const data = await response.json();
-  // timeapi.io's `dateTime` lacks a timezone designator; build UTC from fields.
-  const ms = Date.UTC(
-    data.year,
-    data.month - 1,
-    data.day,
-    data.hour,
-    data.minute,
-    data.seconds,
-    data.milliSeconds ?? 0
-  );
-  if (!Number.isFinite(ms)) throw new Error('timeapi.io bad fields');
-  return ms;
+  // `unixtime` is whole seconds; the fraction lives only in the ISO string,
+  // with six digits that not every Date.parse reads the same way.
+  const seconds = Number(data?.unixtime);
+  if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('time.now bad unixtime');
+  const fraction = /\.(\d{1,9})Z$/.exec(String(data?.utc_datetime ?? ''));
+  if (!fraction) return compensateWholeSecond(seconds * 1000);
+  return seconds * 1000 + Math.floor(Number(`0.${fraction[1]}`) * 1000);
 }
 
 interface Sample {
@@ -173,7 +173,7 @@ export interface TimeSource {
 
 export const SOURCES: ReadonlyArray<TimeSource> = [
   { name: 'akamai', url: 'https://time.akamai.com/?iso', fetchServerMs: fetchAkamaiTime },
-  { name: 'timeapi.io', url: 'https://timeapi.io/api/time/current/zone?timeZone=UTC', fetchServerMs: fetchTimeApiIo },
+  { name: 'time.now', url: 'https://time.now/developer/api/timezone/Etc/UTC', fetchServerMs: fetchTimeNow },
   { name: 'cloudflare', url: 'https://cloudflare.com/cdn-cgi/trace', fetchServerMs: fetchCloudflareTrace },
 ];
 

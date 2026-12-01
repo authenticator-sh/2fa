@@ -1,7 +1,8 @@
 import type { Account } from '@/types';
 import { isVaultEnabled } from './vault';
-import { publicSuffixLength } from './public-suffix';
+import { isTenantHost, publicSuffixLength } from './public-suffix';
 import { accountsForSite, boundElsewhere } from './account-sites';
+import { KNOWN_REAL_DOMAINS } from './known-domains';
 
 const STORAGE_KEY = 'accountUsageByDomain';
 const ENABLED_KEY = 'suggestionsEnabled';
@@ -66,6 +67,11 @@ export async function setSuggestionsEnabled(enabled: boolean): Promise<void> {
  * from a cut of the Public Suffix List (see public-suffix.ts). Entries filed
  * under the old, folded keys simply stop matching — asking once more is the
  * safe direction, and there is no way to tell which site they were earned on.
+ *
+ * The same goes for services that host customers under their own brand's
+ * domain and are not in that list — atlassian.net, zendesk.com, tumblr.com:
+ * acme.zendesk.com and other.zendesk.com are two sites, each with its own
+ * history.
  */
 export function getBaseDomain(hostname: string): string {
   // An address has no registrable part, and trimming it to its last two
@@ -269,7 +275,8 @@ export interface FillCandidate {
  *
  * An account the user tied to this site, when exactly one is; when several
  * are, the one of them used here before. Otherwise the first two rungs above
- * and no more. A code copied while a page was open is never on its own a
+ * and no more — and the second, the name, only on a well-known service's own
+ * domain (known-domains.ts). A code copied while a page was open is never on its own a
  * reason to type that code into the page, and neither is a name that fits
  * more than one account: the popup can show its best guess and let the user
  * look at it, but a fill has no such moment, and plenty of these forms submit
@@ -308,6 +315,15 @@ export async function getFillCandidate(hostname: string, all: Account[]): Promis
   // remembered; a typosquat on another top-level domain costs the code.
   const usedOn = (await siteHistory()).get(matches[0].id) ?? [];
   if (usedOn.length > 0 && !usedOn.includes(domain)) return null;
+
+  // And a name is only as good as the address it is read from. Anyone can
+  // register pay-pal.com, paypal.xyz or my-bank.net; nobody but PayPal has
+  // paypal.com. So the name alone types a code in only on a domain known to be
+  // a real service's own. Everywhere else the popup opens with this account on
+  // top, one pick puts the code in the field, and from then on the site is
+  // filled from history — the first sign-in on a small or self-hosted service
+  // costs one click, once.
+  if (!KNOWN_REAL_DOMAINS.has(domain)) return null;
   return { accountId: matches[0].id, source: 'text' };
 }
 
@@ -354,8 +370,15 @@ async function usageOn(
  * "hub" of hub.xyz named GitHub, box.com named Dropbox, lab.io named GitLab
  * and dropbox.com named an account called Box — and with one such account in
  * the list, quick fill typed its live code into that unrelated page unasked.
+ *
+ * And a name under a hosting platform names nobody (reported 2026-12-01).
+ * paypal.pages.dev, coinbase.vercel.app and atlassian.zendesk.com are called
+ * that by whoever signed up first, so the label says nothing about whose page
+ * it is. Such a page is matched by what the user did there — a site tied to
+ * the account, a code inserted before — and never by how it reads.
  */
 function textMatches(domain: string, accounts: Account[]): Account[] {
+  if (isTenantHost(domain)) return [];
   const domainCore = compact(domain.split('.')[0]);
   if (domainCore.length < 3) return [];
 

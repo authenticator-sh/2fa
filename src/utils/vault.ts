@@ -39,6 +39,14 @@ const SESSION_KEY = 'vault_session';
 const SESSION_TICK_KEY = 'vault_session_tick';
 const AUTO_LOCK_KEY = 'vault_autolock_minutes';
 const HANDOFF_KEY = 'vault_handoff';
+/**
+ * The id of the vault this device switched off. Another device that kept that
+ * vault puts its metadata back into sync (reassertVaultMetaInSync), and a
+ * device with no metadata of its own adopts whatever sync holds — so without
+ * this, turning protection off here came back as a lock screen at the next
+ * read. Local only: it records a choice made on this device.
+ */
+const DECLINED_VAULT_KEY = 'vault_declined_id';
 /** A ceremony is a few seconds of biometrics; two minutes is generous. */
 const HANDOFF_TTL_MS = 120_000;
 
@@ -173,6 +181,31 @@ let memoryFallback: SessionState | null = null;
  * there, left every other one open until it was closed and reopened.
  */
 let memoryIsAuthoritative = false;
+/** When this context's in-memory key was last set; a close announced after it ends it. */
+let memorySetAt = 0;
+/** This context, in the tick it writes, so it can tell its own close from another's. */
+const CONTEXT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+/** What a tick holds since 1.16.4; older builds wrote a bare time. */
+interface SessionTick {
+  at: number;
+  open: boolean;
+  by: string;
+  /** A close the user asked for ("Lock now"), which every other page follows. */
+  everywhere?: boolean;
+}
+
+function isClosingTick(value: unknown): value is SessionTick {
+  const tick = value as Partial<SessionTick> | null;
+  return (
+    !!tick &&
+    typeof tick === 'object' &&
+    tick.open === false &&
+    tick.everywhere === true &&
+    typeof tick.at === 'number' &&
+    typeof tick.by === 'string'
+  );
+}
 
 function hasSessionStorage(): boolean {
   return typeof chrome !== 'undefined' && !!chrome.storage && !!chrome.storage.session;
@@ -193,7 +226,29 @@ async function readSession(): Promise<ReadSession | null> {
   const fromMemory = (): ReadSession | null =>
     memoryFallback ? { state: memoryFallback, persisted: false } : null;
 
-  if (memoryIsAuthoritative || !hasSessionStorage()) return fromMemory();
+  if (!hasSessionStorage()) return fromMemory();
+  if (memoryIsAuthoritative) {
+    // With auto-lock at 0 every page holds its own key, and "Lock now" in one
+    // of them only removed that page's: a side panel beside it went on showing
+    // codes until it was closed (audit 2026-11-25). A close announced by
+    // another context after this key was taken ends this one too.
+    try {
+      const tick = (await chrome.storage.session.get(SESSION_TICK_KEY))[SESSION_TICK_KEY];
+      if (isClosingTick(tick) && tick.by !== CONTEXT_ID && tick.at >= memorySetAt) {
+        memoryFallback = null;
+        memoryIsAuthoritative = false;
+        // Closed here too, so the next unlock here ticks "open" and replaces
+        // the closing tick — otherwise, after a clock set back, the unlock was
+        // older than the tick and was undone at once.
+        tickedOpen = false;
+        clearKeyCache();
+        return null;
+      }
+    } catch {
+      // Unreadable: the page's own key stands, as it did before.
+    }
+    return fromMemory();
+  }
   try {
     const result = await chrome.storage.session.get(SESSION_KEY);
     const state = (result[SESSION_KEY] as SessionState) || null;
@@ -206,7 +261,8 @@ async function readSession(): Promise<ReadSession | null> {
 /** Whether the last tick said open or closed (writeSession); null before the first. */
 let tickedOpen: boolean | null = null;
 
-async function writeSession(state: SessionState | null): Promise<void> {
+async function writeSession(state: SessionState | null, closeEverywhere = false): Promise<void> {
+  if (state !== null && memoryFallback?.mk !== state.mk) memorySetAt = Date.now();
   memoryFallback = state;
   memoryIsAuthoritative = false;
   if (!hasSessionStorage()) return;
@@ -235,7 +291,9 @@ async function writeSession(state: SessionState | null): Promise<void> {
       const open = state !== null;
       if (open !== tickedOpen) {
         tickedOpen = open;
-        await chrome.storage.session.set({ [SESSION_TICK_KEY]: Date.now() });
+        await chrome.storage.session.set({
+          [SESSION_TICK_KEY]: { at: Date.now(), open, by: CONTEXT_ID, everywhere: !open && closeEverywhere } satisfies SessionTick,
+        });
       }
     }
   } catch {
@@ -345,6 +403,25 @@ export async function consumeKeyHandoff(purpose: HandoffPurpose): Promise<Uint8A
  * these events. Before this existed the popup sat on the lock screen until it was
  * closed and reopened, which is what a user actually reported.
  */
+/**
+ * How long a staged key may wait to be taken, and how long the passkey window
+ * may hold the one it took for a retry.
+ */
+export const KEY_HANDOFF_TTL_MS = HANDOFF_TTL_MS;
+
+/**
+ * Whether a storage change is the vault closing somewhere: the session key
+ * going away, or — when the key lives only in a page's memory (auto-lock
+ * "every open") — the tick that stands for an open or a close. A holder of a
+ * key outside the session (the passkey window) drops it on either.
+ */
+export function isVaultCloseEvent(areaName: string, changes: Record<string, unknown>): boolean {
+  if (areaName !== 'session') return false;
+  if (SESSION_TICK_KEY in changes) return true;
+  const session = changes[SESSION_KEY] as { oldValue?: SessionState; newValue?: SessionState } | undefined;
+  return !!session?.oldValue?.mk && !session?.newValue?.mk;
+}
+
 export function affectsVaultSession(
   areaName: string,
   changes: Record<string, unknown>
@@ -396,6 +473,10 @@ export async function getVaultMeta(): Promise<VaultMeta | null> {
   // A fresh install on a second device has the synced records but no local
   // metadata, so there is nothing here that adopting could strand.
   if (!localMeta) {
+    // Except the vault this device turned off: the user's answer here was
+    // "no password", and another machine putting the same vault back up is
+    // not a reason to ask for one again.
+    if ((await declinedVaults()).includes(syncedMeta.vaultId)) return null;
     await chrome.storage.local.set({ [VAULT_META_KEY]: syncedMeta });
     return syncedMeta;
   }
@@ -467,11 +548,82 @@ export async function saveVaultMeta(meta: VaultMeta): Promise<void> {
   }
 }
 
+/** The vaults this device turned off, newest last (a bare string from the first build of this). */
+async function declinedVaults(): Promise<string[]> {
+  const stored = (await chrome.storage.local.get(DECLINED_VAULT_KEY))[DECLINED_VAULT_KEY];
+  if (typeof stored === 'string') return [stored];
+  return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : [];
+}
+
 export async function clearVaultMeta(): Promise<void> {
+  const local = (await chrome.storage.local.get(VAULT_META_KEY))[VAULT_META_KEY] as VaultMeta | undefined;
+  const syncOn = await isSyncEnabled();
+  let synced: VaultMeta | undefined;
+  let syncReadable = false;
+  if (syncOn) {
+    try {
+      synced = (await chrome.storage.sync.get(VAULT_META_KEY))[VAULT_META_KEY] as VaultMeta | undefined;
+      syncReadable = true;
+    } catch {
+      // Unreadable: whose copy is up there is unknown, so it is left alone.
+    }
+  }
+
+  // Declined: this vault, and the other one sync holds, if any — this device
+  // was already keeping out of that one (getVaultMeta ignores a different
+  // vault while it has its own), and turning its own off must not make it
+  // adopt the other one at the next read, with a lock screen for someone
+  // else's password right after "protection turned off".
+  const declined = await declinedVaults();
+  for (const id of [local?.vaultId, synced?.vaultId]) {
+    if (id && !declined.includes(id)) declined.push(id);
+  }
+  if (declined.length) await chrome.storage.local.set({ [DECLINED_VAULT_KEY]: declined.slice(-10) });
   await chrome.storage.local.remove(VAULT_META_KEY);
+
   // Same rule as saveVaultMeta: a sync-off device switching its own vault off
   // must not delete the metadata a sync-on machine's ciphertext depends on.
-  if (await isSyncEnabled()) chrome.storage.sync.remove(VAULT_META_KEY).catch(() => {});
+  // And only this vault's: the copy up there may be another device's newer
+  // vault — the state a device holding that vault's records turns its own off
+  // from — and deleting it took that vault's only shared key with it (re-review
+  // of the 2026-11-25 fixes).
+  if (syncReadable && local && synced?.vaultId === local.vaultId) {
+    chrome.storage.sync.remove(VAULT_META_KEY).catch(() => {});
+  }
+}
+
+/**
+ * Put this device's vault metadata back into sync when sync has lost it.
+ *
+ * Two things on another device take it out of the shared area: turning sync
+ * off there (the purge storage.setSyncEnabled promises) and turning its vault
+ * off. This device keeps its vault and keeps pushing records encrypted under
+ * it, and nothing put the wrapped key back — saveVaultMeta runs only when the
+ * metadata itself changes. Sync then held ciphertext whose only key was in this
+ * device's local storage, and a reinstall or a new computer restored accounts
+ * nothing could open, with no lock screen to type the password into (audit
+ * 2026-11-25). storage.pushToSync calls this after every push of ciphertext:
+ * the key goes wherever the records it opens go.
+ *
+ * It also heals a copy that is older than ours — saveVaultMeta's sync write is
+ * fire-and-forget. A different vault up there is left alone: two vaults at
+ * once is the user's to resolve (see getVaultMeta), not ours to overwrite.
+ */
+export async function reassertVaultMetaInSync(): Promise<void> {
+  if (!(await isSyncEnabled())) return;
+  const local = (await chrome.storage.local.get(VAULT_META_KEY))[VAULT_META_KEY] as VaultMeta | undefined;
+  if (!local) return;
+  let synced: VaultMeta | undefined;
+  try {
+    synced = (await chrome.storage.sync.get(VAULT_META_KEY))[VAULT_META_KEY] as VaultMeta | undefined;
+  } catch {
+    return; // Unreadable is not "missing": writing blind could overwrite a newer copy.
+  }
+  if (synced) {
+    if (synced.vaultId !== local.vaultId) return;
+    if (!supersedes(local, synced)) return;
+  }
+  await chrome.storage.sync.set({ [VAULT_META_KEY]: local });
 }
 
 /**
@@ -548,14 +700,20 @@ export async function unlockWithRecoveryCode(code: string): Promise<Uint8Array> 
   return masterKeyBytes;
 }
 
-export async function lock(): Promise<void> {
-  await withLock(SESSION_LOCK, lockNow);
+/**
+ * `everywhere`: the user pressed "Lock now". With auto-lock at 0 each page
+ * holds its own key, so this page closing said nothing to the others; such a
+ * close is announced, and every other page drops its key too. A page that
+ * locks on its own — hidden, past its deadline, clearing a leftover — does not.
+ */
+export async function lock(options: { everywhere?: boolean } = {}): Promise<void> {
+  await withLock(SESSION_LOCK, () => lockNow(options));
 }
 
 /** `lock` for code already holding the session lock. */
-async function lockNow(): Promise<void> {
+async function lockNow(options: { everywhere?: boolean } = {}): Promise<void> {
   clearKeyCache();
-  await writeSession(null);
+  await writeSession(null, options.everywhere === true);
   // A staged hand-off is an unlocked key by another name. Leaving one behind
   // would mean "lock now" did not lock.
   await clearKeyHandoff();
@@ -602,10 +760,21 @@ export async function attachPasskey(
   credentialId: string,
   prfSalt: string,
   prfOutput: Uint8Array,
-  label: string
+  label: string,
+  /**
+   * The vault `masterKeyBytes` was taken from, when the caller held the key for
+   * a while (the passkey window keeps it for a retry). The vault may have been
+   * turned off and on again meanwhile — a new master key — and wrapping the
+   * old one into the new vault's metadata made a passkey that unlocks into a
+   * key that opens nothing. Refused instead.
+   */
+  forVault?: string
 ): Promise<void> {
   const meta = await getVaultMeta();
   if (!meta) throw new Error('No vault configured');
+  if (forVault !== undefined && meta.vaultId !== forVault) {
+    throw new Error('Password protection was changed since this passkey was started — nothing was saved');
+  }
 
   const wrappingKey = await deriveKeyFromPrf(prfOutput);
   const wrapped = await wrapMasterKey(masterKeyBytes, wrappingKey);

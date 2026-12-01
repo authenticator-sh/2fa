@@ -30,6 +30,8 @@ import { scrypt } from './scrypt';
 
 export type SealedBackupApp = 'Aegis' | '2FAS';
 
+/** More password slots than any Aegis vault has; see openAegis. */
+const MAX_AEGIS_PASSWORD_SLOTS = 8;
 const AEGIS_PASSWORD_SLOT = 1;
 const TWOFAS_ITERATIONS = 10_000;
 /**
@@ -98,6 +100,13 @@ async function openAegis(file: Record<string, unknown>, password: string): Promi
   }
   // Only a phone's keystore opens it: Aegis's own export always has a password slot.
   if (slots.length === 0) throw new DamagedBackupFileError('no password slot');
+  // Each slot is a scrypt run of up to a few seconds, and the cost is bounded
+  // per slot only: a file made with a thousand of them held the page for most
+  // of an hour before saying the password was wrong (audit 2026-11-25). Aegis
+  // makes one password slot, and a second for a separate backup password.
+  if (slots.length > MAX_AEGIS_PASSWORD_SLOTS) {
+    throw new DamagedBackupFileError(`${slots.length} password slots`);
+  }
 
   // A vault can have more than one password (a separate one for backups among
   // them); any of them opens it. A slot written by Aegis before it repaired

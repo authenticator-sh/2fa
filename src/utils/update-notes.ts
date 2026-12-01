@@ -28,7 +28,11 @@ type UpdateHighlightKey =
   | 'update.feature.keyboard'
   | 'update.feature.accountSites'
   | 'update.feature.copyForSite'
-  | 'update.feature.importEncrypted';
+  | 'update.feature.importEncrypted'
+  | 'update.feature.settingsTabs'
+  | 'update.feature.accountQr'
+  | 'update.feature.addToPhone'
+  | 'update.feature.saferFill';
 
 // Maps an extension version to the changelog bullets shown in the "What's New"
 // modal right after that version is installed. Versions with no entry here
@@ -104,4 +108,18 @@ export const WHATS_NEW: Record<string, UpdateHighlightKey[]> = {
   // 1.16.3 has none either: a language, dragging in the compact list and a
   // clearer refusal of Microsoft's own QR are each met by the people they are
   // for, without a modal put in front of everyone else.
+  //
+  // 1.16.4 is a patch number with a modal. Settings first: everything in them
+  // moved, and someone who opens them after the update should know why. Then
+  // the one new thing an account can do. "Add to phone" is announced now and
+  // not in 1.16.2, where it arrived: the iPhone app it points at has been in
+  // the App Store since November. Insert-code last — it is the security work
+  // of this release, said as the one thing a person will notice: on a site the
+  // extension does not know, it now asks.
+  '1.16.4': [
+    'update.feature.settingsTabs',
+    'update.feature.accountQr',
+    'update.feature.addToPhone',
+    'update.feature.saferFill',
+  ],
 };

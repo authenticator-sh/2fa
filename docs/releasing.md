@@ -46,6 +46,7 @@ true; the order is not cosmetic.
 npm ci
 npm run verify                 # typecheck, tests, and a live probe of every external service
 npm run build
+npm run check:bundle -- dist   # the store build: production key and api.authenticator.sh only
 npm run checksums              # writes SHA256SUMS-v<version>.txt from dist/
 npm run checksums -- --check   # re-verify dist/ against that file
 ```

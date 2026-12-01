@@ -69,6 +69,7 @@ function fakeServer() {
   const holders = new Set<string>();
   let current: { kid: string; auth: string } | null = null;
   let down = false;
+  let failUploads = 0;
   let seq = 0;
   const handler = (async (url: string, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
@@ -83,6 +84,10 @@ function fakeServer() {
     if (!byKey && !holders.has(body.iid)) return answer({ error: 'no_license' }, 404);
     switch (path) {
       case '/v1/backup/upload': {
+        if (failUploads > 0) {
+          failUploads--;
+          return answer({ error: 'internal' }, 503);
+        }
         if (!current) {
           if (!body.claim) return answer({ error: 'backup_off' }, 409);
           current = { kid: body.kid, auth: body.auth };
@@ -130,6 +135,10 @@ function fakeServer() {
     },
     set down(value: boolean) {
       down = value;
+    },
+    /** The next `n` uploads get a 503, as a blip on the server would give. */
+    failNextUploads(n: number) {
+      failUploads = n;
     },
   };
 }
@@ -279,6 +288,27 @@ export async function run(): Promise<void> {
       server.down = false;
       await cloud.enableCloudBackup(code);
       check('once taken, sync has it', !!areas.sync.cloudBackupCode);
+    }
+
+    // Audit 2026-11-25: the first upload after taking the code failed, and the
+    // join wrote "counts as sent" over the failure — the header said synced and
+    // the accounts only this browser had never reached any copy.
+    scenario('A failed first upload after taking the code is retried, not counted as sent');
+    {
+      const { server } = await setUp();
+      await storage.addMultipleAccounts([account(1)], USER_ADD);
+      const code = await freshCode();
+      await cloud.enableCloudBackup(code);
+      await secondDevice(server);
+      for (const k of Object.keys(areas.sync)) delete areas.sync[k];
+      await storage.addMultipleAccounts([account(1), account(7)], USER_ADD);
+      server.failNextUploads(1);
+      await cloud.adoptBackupCode(code);
+      check('nothing from this browser reached the server yet', server.copies.length === 1);
+      check('and the status does not say synced', (await cloud.readCloudSyncStatus()).state !== 'ok');
+      const later = Date.now() + 16 * 60_000;
+      const outcome = await cloud.cloudBackupIfDue(await storage.getAccounts(), later);
+      check('the next open after the retry wait sends it', outcome === 'uploaded' && server.copies.length === 2, `${outcome}, ${server.copies.length} copies`);
     }
 
     scenario('A second browser with accounts the copies lack sends them as soon as it takes the code');

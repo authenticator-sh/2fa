@@ -453,17 +453,59 @@ export function secretProblem(secret: string): SecretProblem | null {
  * converting, a pasted link wants the other field, a 0 for an O wants the
  * sentence it already gets — and none of it was recorded. Only the kind is:
  * never the key or any part of it.
+ *
+ * A week of 1.16.3 (17–24 Nov 2026, 338 installs): digits 142, symbols 113,
+ * link 89, hex 26, email 16, nonlatin 7. `link` was every `://` at once, and
+ * the two halves want opposite answers — an otpauth link belongs in this very
+ * field and should have been read, a web address is the wrong thing entirely —
+ * so it is reported as three: `link_otpauth`, `link_web`, and `link` for what
+ * is left. Their sum is the old `link`.
+ *
+ * `digits` (letters and digits, some of them 0, 1, 8 or 9) and `symbols` were
+ * the two largest and said the least. Each is now split by what would change
+ * the answer; the parts of each add up to the old kind:
+ *   digits  → `numeric` (digits alone: not a key at all), `digits_short`
+ *             (under 16 characters: a backup code or a password, not a typo),
+ *             `digits_typo` (key-length with one or two wrong characters),
+ *             `digits` (the rest);
+ *   symbols → `labelled` (a good key with a label, quotes or brackets around
+ *             it, which the field could simply take), `base64`, `symbols`.
  */
-export type SecretCharsKind = 'link' | 'email' | 'hex' | 'digits' | 'nonlatin' | 'symbols';
+export type SecretCharsKind =
+  | 'link_otpauth'
+  | 'link_web'
+  | 'link'
+  | 'email'
+  | 'hex'
+  | 'numeric'
+  | 'digits_short'
+  | 'digits_typo'
+  | 'digits'
+  | 'nonlatin'
+  | 'labelled'
+  | 'base64'
+  | 'symbols';
 
 export function secretCharsKind(secret: string): SecretCharsKind {
   const raw = String(secret ?? '').trim();
-  if (/:\/\/|^otpauth/i.test(raw)) return 'link';
+  if (/otpauth(-migration)?:\/\/|^otpauth/i.test(raw)) return 'link_otpauth';
+  if (/https?:\/\//i.test(raw)) return 'link_web';
+  if (/:\/\//.test(raw)) return 'link';
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) return 'email';
   const cleaned = cleanSecret(raw);
   if (/^[0-9A-F]+$/.test(cleaned) && cleaned.length >= 20 && cleaned.length % 2 === 0) return 'hex';
-  if (/^[A-Z0-9]+=*$/.test(cleaned)) return 'digits';
+  if (/^[A-Z0-9]+=*$/.test(cleaned)) {
+    const body = cleaned.replace(/=+$/, '');
+    if (/^\d+$/.test(body)) return 'numeric';
+    if (body.length < 16) return 'digits_short';
+    return body.replace(/[A-Z2-7]/g, '').length <= 2 ? 'digits_typo' : 'digits';
+  }
   if (/[^\x00-\x7F]/.test(cleaned)) return 'nonlatin';
+  // "Secret: JBSW Y3DP…", "secret=JBSWY3DP…", a key in quotes: what follows the
+  // label, with what wraps it taken off, is a key the form would have accepted.
+  const inner = (raw.split(/[:=]\s*(?=[A-Za-z2-7])/).pop() ?? '').replace(/^[\s"'`(<[{]+|[\s"'`)>\]},.;]+$/g, '');
+  if (inner !== raw && validateSecret(inner)) return 'labelled';
+  if (/^[A-Z0-9+/]+=*$/.test(cleaned)) return 'base64';
   return 'symbols';
 }
 

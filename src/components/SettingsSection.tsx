@@ -1,4 +1,5 @@
-import { useId, type ReactNode } from 'react';
+import { createContext, useContext, useId, type ReactNode, type SelectHTMLAttributes } from 'react';
+import { ChevronDown } from 'lucide-react';
 
 /**
  * The parts the Settings screen is built from.
@@ -25,8 +26,19 @@ interface SettingsSectionProps {
   children: ReactNode;
 }
 
+/**
+ * The label of the Settings tab the section is on (SettingsTabs). A section
+ * named the same as its tab — Security, Browser — would say the word twice,
+ * four lines apart, so its title goes to screen readers only. Read from here
+ * rather than passed in, because the iPhone app draws its own Security section
+ * (mobile/src/passcode) and should not have to know about tabs.
+ */
+export const SettingsTabLabel = createContext<string | null>(null);
+
 export function SettingsSection({ title, hideTitle, children }: SettingsSectionProps) {
   const titleId = useId();
+  const tabLabel = useContext(SettingsTabLabel);
+  const hidden = hideTitle || (tabLabel !== null && tabLabel === title);
 
   return (
     <section aria-labelledby={titleId}>
@@ -35,7 +47,7 @@ export function SettingsSection({ title, hideTitle, children }: SettingsSectionP
           the letters pulls joined Arabic script apart. */}
       <h2
         id={titleId}
-        className={hideTitle ? 'sr-only' : 'mb-1.5 px-1 text-xs font-semibold text-gray-500 dark:text-gray-400'}
+        className={hidden ? 'sr-only' : 'mb-1.5 px-1 text-xs font-semibold text-gray-500 dark:text-gray-400'}
       >
         {title}
       </h2>
@@ -112,3 +124,26 @@ export const settingsWell = 'mt-2 rounded-md bg-gray-100 dark:bg-dark-800';
 /** A text field inside a well. */
 export const settingsInput =
   'w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-900 focus:outline-none focus:ring-1 focus:ring-accent-500 dark:border-dark-500 dark:bg-dark-700 dark:text-gray-100';
+
+/**
+ * A drop-down in a row: the language, when to ask for the password.
+ *
+ * Its own arrow, not the browser's. Chrome draws its arrow hard against the
+ * right edge whatever the padding, off-centre in a rounded field, and on the
+ * left in a right-to-left language only some of the time. Here the field is
+ * drawn bare and the arrow is ours, a fixed distance from the edge the text
+ * ends at.
+ */
+export function SettingSelect({ className, children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <span className={`relative inline-flex min-w-0 flex-shrink-0 ${className ?? ''}`}>
+      <select
+        {...props}
+        className="w-full min-w-0 cursor-pointer appearance-none truncate rounded-md border border-gray-300 bg-white py-1 pe-7 ps-2.5 text-xs text-gray-900 focus:outline-none focus:ring-1 focus:ring-accent-500 dark:border-dark-500 dark:bg-dark-800 dark:text-gray-100"
+      >
+        {children}
+      </select>
+      <ChevronDown aria-hidden="true" size={14} className="pointer-events-none absolute end-2 top-1/2 -translate-y-1/2 text-gray-500 dark:text-gray-400" />
+    </span>
+  );
+}

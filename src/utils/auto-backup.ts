@@ -4,7 +4,15 @@ import { ageOf } from './clock';
 const DB_NAME = 'AuthenticatorBackupDB';
 const DB_VERSION = 1;
 const STORE_NAME = 'backups';
-const MAX_BACKUPS = 7; // Keep last 7 backups
+// What is kept: the 7 newest snapshots (a week of daily copies), plus the
+// newest one of each earlier week, back about two months. Seven by count alone
+// (until 2026-11) meant an account deleted by mistake — or lost to a bad sync
+// merge — was gone from every copy a week of use later, before most people
+// notice a code they rarely need is missing (audit 2026-11-25).
+const RECENT_KEPT = 7;
+const WEEKS_KEPT = 9;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const FUTURE_KEPT = 14;
 
 // Snapshots hold records in whatever form storage.ts persists them: cleartext
 // while the vault is off, ciphertext once it is on. Storing the already
@@ -166,11 +174,40 @@ export async function getLatestBackup(): Promise<Backup | null> {
   return backups[0] || null;
 }
 
-// Clean old backups (keep only last MAX_BACKUPS)
+/** The snapshots past the retention rule, from a list sorted youngest first. */
+export function backupsPastRetention<T extends { id: string; timestamp: number }>(backups: T[]): T[] {
+  // A stamp from the future (the clock set back since) cannot be placed in
+  // time, and after a jump those are exactly the newest copies: kept — the
+  // newest FUTURE_KEPT of them, so a clock set back a year does not grow the
+  // store by a copy a day — and none takes a slot from the copies that can be
+  // placed (re-review of the 2026-11-25 fixes).
+  const placed = backups.filter(backup => ageOf(backup.timestamp) !== null);
+  const future = backups
+    .filter(backup => ageOf(backup.timestamp) === null)
+    .sort((a, b) => (Number.isFinite(b.timestamp) ? b.timestamp : 0) - (Number.isFinite(a.timestamp) ? a.timestamp : 0));
+  const keep = new Set<string>(future.slice(0, FUTURE_KEPT).map(backup => backup.id));
+  for (const backup of placed.slice(0, RECENT_KEPT)) keep.add(backup.id);
+  // Weeks of the calendar, not weeks back from now. Counted back from now, the
+  // buckets slid a day with every new copy, each week's survivor became the
+  // older of two in its bucket the next day, and no copy ever lived past the
+  // second week. A calendar week's newest copy stops changing once it ends.
+  const thisWeek = Math.floor(Date.now() / WEEK_MS);
+  const weeksSeen = new Set<number>();
+  for (const backup of placed.slice(RECENT_KEPT)) {
+    const week = Math.floor(backup.timestamp / WEEK_MS);
+    if (thisWeek - week > WEEKS_KEPT || weeksSeen.has(week)) continue;
+    weeksSeen.add(week);
+    keep.add(backup.id);
+  }
+  return backups.filter(backup => !keep.has(backup.id));
+}
+
+// Clean old backups: see RECENT_KEPT / WEEKS_KEPT.
 async function cleanOldBackups(): Promise<void> {
   try {
     const backups = await getAllBackups();
-    if (backups.length <= MAX_BACKUPS) return;
+    const toDelete = backupsPastRetention(backups);
+    if (toDelete.length === 0) return;
 
     const db = await openDB();
     const transaction = db.transaction([STORE_NAME], 'readwrite');
@@ -180,7 +217,6 @@ async function cleanOldBackups(): Promise<void> {
     // oncomplete/onerror alone never settled when the commit itself failed,
     // and the auto-backup lock stayed held for the life of the page.
     const done = committed(transaction);
-    const toDelete = backups.slice(MAX_BACKUPS);
     for (const backup of toDelete) {
       store.delete(backup.id);
     }
@@ -228,6 +264,56 @@ export async function replaceAllBackups(accounts: StoredAccount[]): Promise<void
 }
 
 /**
+ * Re-encode every snapshot for a vault switch, and add one of `current` — one
+ * transaction, so there is never a moment with no copies.
+ *
+ * Turning protection on or off used to replace the whole history with a single
+ * snapshot of today (replaceAllBackups): someone who noticed a missing account
+ * and turned the password on the next day had nothing left to restore it from
+ * (audit 2026-11-25). The old snapshots are in the wrong form — cleartext under
+ * a vault, or ciphertext nothing opens once the vault is gone — so `convert`
+ * puts each into the new one. A snapshot it cannot convert is dropped rather
+ * than kept in the old form: that is the trade the replacement made for all of
+ * them, made here only for the one that failed.
+ */
+export async function convertAllBackups(
+  current: StoredAccount[],
+  convert: (records: StoredAccount[]) => Promise<StoredAccount[]>
+): Promise<void> {
+  const existing = await getAllBackups();
+  const converted: Backup[] = [];
+  for (const backup of existing) {
+    try {
+      const accounts = await convert(Array.isArray(backup.accounts) ? backup.accounts : []);
+      converted.push({ ...backup, accounts, accountCount: accounts.length });
+    } catch (error) {
+      console.warn('Dropping a snapshot that could not be converted for the vault switch:', error);
+    }
+  }
+
+  const db = await openDB();
+  const transaction = db.transaction([STORE_NAME], 'readwrite');
+  const store = transaction.objectStore(STORE_NAME);
+  const done = committed(transaction);
+  const at = Date.now();
+  store.clear();
+  for (const backup of converted) store.add(backup);
+  store.add({
+    id: newBackupId(at),
+    timestamp: at,
+    accounts: current,
+    version: chrome.runtime.getManifest().version,
+    accountCount: current.length,
+  } satisfies Backup);
+  try {
+    await done;
+  } finally {
+    db.close();
+  }
+  await cleanOldBackups();
+}
+
+/**
  * Delete every snapshot. Called when the vault is switched on or off, where
  * the existing snapshots are in the wrong form: cleartext copies that would
  * survive encryption, or ciphertext nothing can open once the key metadata is
@@ -255,7 +341,7 @@ export async function wipeAllBackups(): Promise<void> {
 export async function autoBackup(accounts: StoredAccount[]): Promise<void> {
   // One window at a time, and a second one simply skips. Opening the popup and
   // the side panel together had each find yesterday's copy, each write today's,
-  // and the extra same-day copy pushed the oldest day out of the seven kept.
+  // and the extra same-day copy pushed the oldest day out of the recent ones kept.
   const locks = (globalThis.navigator as Navigator | undefined)?.locks;
   if (!locks) return backupIfDue(accounts);
   await locks.request('authenticator-auto-backup', { ifAvailable: true }, async lock => {

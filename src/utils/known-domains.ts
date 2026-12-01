@@ -8,6 +8,12 @@
 // our /2fa guides; a page under one of them is never
 // warned about (lookalike.ts).
 //
+// Since 1.16.4 the list has a second job: it is where insert-code may go by an
+// account's name alone, the first time (suggestions.ts, getFillCandidate). A
+// domain belongs here only if it is the service's own and nobody else can put
+// a page under it — a platform that hosts customers also goes into
+// public-suffix.ts, so that its customers are told apart from it.
+//
 // How it was sized (2026-11-09): every domain here against ~270 popular
 // issuers, as if the user held that one account and nothing else — 80 000
 // pairs — gave 3 alarms without this list, all three between two real
@@ -33,10 +39,10 @@ export const KNOWN_REAL_DOMAINS: ReadonlySet<string> = new Set([
   'fidelity.com', 'figma.com', 'figma.site', 'fitbit.com', 'flipkart.com', 'fly.io', 'force.com',
   'garmin.com', 'gate.com', 'gate.io', 'gemini.com', 'github.com', 'gitlab.com', 'gmarket.co.kr',
   'godaddy.com', 'gojek.com', 'google.com', 'googleapis.com', 'grab.com', 'grafana.net',
-  'grammarly.com', 'groww.in', 'gstatic.com', 'gusto.com', 'hellosign.com', 'heroku.com',
+  'grammarly.com', 'groww.in', 'gstatic.com', 'gumroad.com', 'gusto.com', 'hellosign.com', 'heroku.com',
   'hetzner.com', 'hostinger.com', 'hotmail.com', 'hsbc.com', 'htx.com', 'huawei.com', 'hubspot.com',
   'huggingface.co', 'huobi.com', 'ibm.com', 'icloud.com', 'imdb.com', 'ing.com', 'instagram.com',
-  'intuit.com', 'itau.com.br', 'jetbrains.com', 'kaggle.com', 'kakao.com', 'kalshi.com',
+  'intuit.com', 'itau.com.br', 'itch.io', 'jetbrains.com', 'kaggle.com', 'kakao.com', 'kalshi.com',
   'khanacademy.org', 'kick.com', 'kickstarter.com', 'kraken.com', 'kucoin.com', 'lastpass.com',
   'lazada.com', 'ledger.com', 'line.me', 'linkedin.com', 'linode.com', 'live.com', 'login.gov',
   'loom.com', 'lovable.dev', 'lyft.com', 'mail.ru', 'mailchimp.com', 'make.com', 'medium.com',

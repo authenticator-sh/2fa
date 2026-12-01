@@ -294,4 +294,83 @@ export async function run(): Promise<void> {
     typeof (areas.sync.vault_meta as any)?.passkey?.wrapped === 'string');
   check('the credential id is there too',
     (areas.sync.vault_meta as any)?.passkey?.credentialId === CRED);
+
+  await authenticatorWithoutPrf();
+}
+
+/**
+ * An authenticator that does passkeys but not PRF — Windows Hello before the
+ * February 2026 update. The user confirms with their PIN, the browser hands
+ * back a credential, and there is nothing in it to unlock with. Reported as
+ * "this device or browser cannot unlock with a passkey", which read as nonsense
+ * to someone looking at a working Windows Hello (support, 2026-11-24).
+ */
+async function authenticatorWithoutPrf(): Promise<void> {
+  const passkey = await import('@/utils/passkey');
+  const nav = globalThis.navigator as any;
+  const hadWindow = 'window' in globalThis;
+  const calls = { create: 0, get: 0 };
+
+  const credential = (results: unknown) => ({
+    rawId: new Uint8Array([1, 2, 3, 4]).buffer,
+    getClientExtensionResults: () => results,
+  });
+  const install = (create: () => unknown, get: () => unknown) => {
+    calls.create = 0;
+    calls.get = 0;
+    (globalThis as any).window = { PublicKeyCredential: function PublicKeyCredential() {} };
+    nav.credentials = {
+      create: async () => (calls.create++, create()),
+      get: async () => (calls.get++, get()),
+    };
+  };
+  const caught = async (fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+      return null;
+    } catch (error) {
+      return error as any;
+    }
+  };
+  const SALT_B64 = passkey.newPrfSalt();
+
+  scenario('Windows Hello says nothing about PRF and returns none');
+  install(() => credential({}), () => credential({}));
+  let error = await caught(() => passkey.registerPasskey(SALT_B64, 'This browser'));
+  check('registration fails as no PRF, not as a generic error', error instanceof passkey.PasskeyNoPrfError, String(error));
+  check('and knows a passkey was left behind in Windows', error?.leftBehind === true);
+  check('after trying the assertion too, as the path every platform supports', calls.create === 1 && calls.get === 1,
+    JSON.stringify(calls));
+
+  scenario('The authenticator says outright it will not do PRF');
+  install(() => credential({ prf: { enabled: false } }), () => credential({}));
+  error = await caught(() => passkey.registerPasskey(SALT_B64, 'This browser'));
+  check('no PRF, with the passkey left behind', error instanceof passkey.PasskeyNoPrfError && error.leftBehind === true);
+  check('and without a second prompt that could only fail', calls.get === 0);
+
+  scenario('The browser refuses before anything is created');
+  install(() => {
+    throw Object.assign(new Error('not supported'), { name: 'NotSupportedError' });
+  }, () => credential({}));
+  error = await caught(() => passkey.registerPasskey(SALT_B64, 'This browser'));
+  check('it is unsupported, not no-PRF', error instanceof passkey.PasskeyUnsupportedError, String(error));
+  check('so nothing is said about a passkey to delete', error?.leftBehind === undefined);
+
+  scenario('Unlocking with a passkey that returns no PRF');
+  install(() => credential({}), () => credential({}));
+  error = await caught(() => passkey.evaluatePrf(toB64(new Uint8Array([1, 2, 3, 4])), SALT_B64));
+  check('no PRF, and nothing was created by trying', error instanceof passkey.PasskeyNoPrfError && error.leftBehind === false);
+
+  scenario('An authenticator that does PRF on the assertion only');
+  const output = new Uint8Array(32).fill(7);
+  install(() => credential({ prf: { enabled: true } }), () => credential({ prf: { results: { first: output.buffer } } }));
+  const ok = await passkey.registerPasskey(SALT_B64, 'This browser');
+  check('registration still succeeds', ok.prfOutput.length === 32 && ok.prfOutput[0] === 7);
+
+  delete nav.credentials;
+  if (!hadWindow) delete (globalThis as any).window;
+}
+
+function toB64(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString('base64');
 }
