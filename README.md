@@ -18,7 +18,7 @@
 [Privacy](https://authenticator.sh/privacy) ·
 [FAQ](https://authenticator.sh/faq)
 
-<img src=".github/assets/screenshot.png" alt="The extension's popup: a searchable list of accounts, each with its current code and the seconds left on it" width="440">
+<img src=".github/assets/hero.png" alt="A browser on a sign-in page that asks for a 6-digit code, with the extension's popup open beside it: a searchable list of accounts, each with its current code and the seconds left on it, and the code for this site already in the page" width="820">
 
 </div>
 
