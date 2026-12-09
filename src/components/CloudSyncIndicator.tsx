@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CLOUD_SYNC_STATUS_KEYS, onCloudSyncActivity, readCloudSyncStatus, type CloudSyncStatus } from '@/billing/cloud-backup';
 import { createT, type Language } from '@/utils/i18n';
+import { LapsedCloud, useTrialView } from '@/components/BackupTrialBits';
 
 /** Cloud sync's state, kept current — the header's cloud and the Settings line read the same. */
 export function useCloudSyncStatus(): CloudSyncStatus {
@@ -42,7 +43,10 @@ export function useCloudSyncStatus(): CloudSyncStatus {
 export function CloudSyncIndicator({ language, onOpen }: { language: Language; onOpen: () => void }) {
   const t = createT(language);
   const status = useCloudSyncStatus();
-  if (status.state === 'off') return null;
+  const trial = useTrialView();
+  // Off — but a free trial's copy that stopped is said here too, crossed out,
+  // and its click turns it on again (BackupTrialBits).
+  if (status.state === 'off') return <LapsedCloud language={language} view={trial} />;
 
   let label: string;
   if (status.state === 'syncing') label = t('cloudSync.syncing');
@@ -71,11 +75,12 @@ export function CloudSyncIndicator({ language, onOpen }: { language: Language; o
 /**
  * Lucide's cloud, drawn with what it says inside — this lucide has no cloud-check.
  *
- * Drawn at nine tenths of the box, with the stroke thickened back to match.
- * At full size the cloud is as wide as the help icon's circle but flat, and
- * with a mark inside it read as the one oversized icon in the header row.
+ * Drawn a little over the box, with the stroke thinned back to match. The
+ * cloud is as wide as the help icon's circle but flat, so at nine tenths
+ * (until 2026-12-08) it read as the one small icon in the header row; at
+ * full size and a touch more it carries the same weight as its neighbours.
  */
-const CLOUD_SCALE = 0.9;
+const CLOUD_SCALE = 1.05;
 function CloudMark({ state }: { state: 'ok' | 'syncing' | 'error' }) {
   const tone =
     state === 'error'

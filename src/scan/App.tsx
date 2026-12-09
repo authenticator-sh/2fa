@@ -20,6 +20,7 @@ import { Logo } from '@/components/Logo';
 import { ModalHeader } from '@/components/ModalHeader';
 import { FeedbackHost } from '@/components/FeedbackHost';
 import { PaywallHost } from '@/components/PaywallHost';
+import { afterAccountsAdded } from '@/billing/backup-trial';
 import { addWithLimit } from '@/billing/add';
 import { reasonOfKey, reportAddCancel, reportAddFail, reportAddStep } from '@/billing/onboarding';
 import { finishHeldAdd, isHeld } from '@/billing/held-add';
@@ -392,6 +393,11 @@ export default function App({ embedded }: { embedded?: EmbeddedScanner }) {
           group: filteredGroup,
           batch: parsed.batch,
         });
+        // An add makes the free cloud backup trial's ask due an hour on
+        // (billing/backup-trial.ts) — counted from the last code of a Google
+        // Authenticator export, not between its codes.
+        const moreToScan = !!parsed.batch && parsed.batch.index < parsed.batch.total;
+        if (result.added > 0 && !moreToScan) void afterAccountsAdded();
       } catch (error) {
         if (error instanceof VaultLockedError) {
           setStatus({ kind: 'locked' });

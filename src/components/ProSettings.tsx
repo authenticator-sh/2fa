@@ -6,7 +6,7 @@ import { confirmDialog, toast } from '@/utils/ui-feedback';
 import { activateLicenseKey, deactivateLicense, openBillingPortal } from '@/billing/actions';
 import { getStoreRestore, openPaywall } from '@/billing/bridge';
 import { track } from '@/billing/events';
-import { readEntitlement, readInstall, readLocalLicenseKey, readPolicy } from '@/billing/state';
+import { isPro, readEntitlement, readInstall, readLocalLicenseKey, readPolicy } from '@/billing/state';
 import { hasPendingCheckout, pendingCheckoutUrl, syncBilling } from '@/billing/sync';
 import type { Entitlement, Policy } from '@/billing/types';
 import { billingErrorMessage } from '@/billing/messages';
@@ -27,13 +27,15 @@ const PENDING_LINE_MS = 2 * 3_600_000;
 async function readState(): Promise<ProState> {
   const install = await readInstall();
   if (!install) return { policy: null, entitlement: null, pending: false, checkoutUrl: null };
-  const [policy, entitlement, pending, checkoutUrl] = await Promise.all([
+  const [policy, held, pending, checkoutUrl] = await Promise.all([
     readPolicy(install.id),
     readEntitlement(install.id),
     // After a couple of hours an abandoned tab is the likelier story.
     hasPendingCheckout(Date.now(), PENDING_LINE_MS),
     pendingCheckoutUrl(Date.now(), PENDING_LINE_MS),
   ]);
+  // A cloud backup trial is not Pro: this row offers Pro to its holder as to anyone without it.
+  const entitlement = isPro(held) ? held : null;
   return { policy, entitlement, pending, checkoutUrl };
 }
 

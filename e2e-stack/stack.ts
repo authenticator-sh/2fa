@@ -109,8 +109,13 @@ async function openAdd(page: Page): Promise<Locator> {
   const firstRun = page.getByRole('button', { name: "I'm turning on 2FA for a site" });
   // Right after a reload neither is drawn yet; deciding before one is would pick wrong.
   await expect(fab.or(firstRun).first()).toBeVisible();
-  if (!(await fab.isVisible())) await firstRun.click();
-  await fab.click();
+  if (await fab.isVisible()) {
+    await fab.click();
+  } else {
+    // The first-run guide has no + button: its "type the key" opens the same form.
+    await firstRun.click();
+    await page.getByRole('button', { name: /Type the key instead/ }).click();
+  }
   const dialog = page.getByRole('dialog', { name: 'Add Account' });
   await expect(dialog).toBeVisible();
   // Nothing before the limit is met mentions it (owner's call, 2026-10-02).

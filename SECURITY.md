@@ -96,8 +96,9 @@ vulnerability:
 
 ### Cloud backup
 
-Pro's cloud backup (`src/billing/cloud-backup.ts`, server `/v1/backup/*`) is
-off until the user turns it on. Its invariants:
+Cloud backup (`src/billing/cloud-backup.ts`, server `/v1/backup/*`) — part of
+Pro, or a free trial of it (`src/billing/backup-trial.ts`, server
+`/v1/backup/trial`) — is off until the user turns it on. Its invariants:
 
 - **The server never holds a key.** Copies are encrypted in the browser with
   AES-256-GCM under a key derived (HKDF-SHA256) from a 20-symbol recovery code
@@ -119,11 +120,18 @@ off until the user turns it on. Its invariants:
   license's current one, so every listed copy opens with the same code.
 - **Restoring only adds**, through the same merge as the automatic snapshots,
   and is never gated on Pro being active.
+- **A trial is a license, and grants backup alone.** A free trial is a license
+  of its own with an end date (`trial_until`). Until then it grants cloud
+  backup and nothing else — not Pro, not more accounts — and every invariant
+  above holds for it unchanged. An installation gets at most one, ever, and
+  only when the policy the server signed for it offers one. Its key is held
+  like a bought key (this browser, and Chrome sync only where sync holds no
+  key), and never replaces a bought one.
 
 A way to read a copy without the recovery code, to read another license's
 copies without its key, to delete or replace copies without the code or the
-license key, or to make an installation upload in the clear, is a
-vulnerability.
+license key, to make an installation upload in the clear, or to get anything
+but cloud backup from a trial, is a vulnerability.
 
 A way to get Pro without paying by editing the open-source code is not a
 vulnerability — the limit is not DRM. A way for one person to obtain or use

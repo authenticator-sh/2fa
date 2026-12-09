@@ -72,6 +72,10 @@ import { SegmentedControl } from '@/components/SegmentedControl';
 import { StylePicker } from '@/components/StylePicker';
 import { FeedbackHost } from '@/components/FeedbackHost';
 import { PaywallHost } from '@/components/PaywallHost';
+import { BackupOfferHost } from '@/components/BackupOfferHost';
+import { LapsedLine, TrialEndingLine, useTrialLines } from '@/components/BackupTrialBits';
+import { afterAccountsAdded, onOpenAfterTrial } from '@/billing/backup-trial';
+import { closeBackupOffer, subscribeBackupOffer } from '@/billing/bridge';
 import { ProSettings } from '@/components/ProSettings';
 import { addWithLimit } from '@/billing/add';
 import { subscribePaywall } from '@/billing/bridge';
@@ -195,6 +199,9 @@ function App() {
     // to start loading in parallel with the vault check and could win the race,
     // painting live codes over a locked vault.
     useAccounts(vault.enabled === null || (vault.enabled && vault.locked));
+  // The cloud backup trial's lines over the list, decided before the list is
+  // drawn (noticesSettled) and before the password offer is (vaultPromptVisible).
+  const trialLines = useTrialLines(accounts);
   const [searchQuery, setSearchQuery] = useState('');
   // null — every account; '' — the ungrouped chip; otherwise a group name.
   const [activeGroup, setActiveGroup] = useState<string | null>(null);
@@ -319,6 +326,22 @@ function App() {
   const blockedAddIdRef = useRef<string | null>(null);
   /** The first billing check-in of this page has had its answer: what is still waiting can be said. */
   const firstBillingSyncDone = useRef(false);
+  // The free cloud backup trial's moments (billing/backup-trial.ts): accounts
+  // were added and the ask waits for the screens over the list to close.
+  const [backupOfferOpen, setBackupOfferOpen] = useState(false);
+  const trialAskPending = useRef(false);
+  const overlayOpenRef = useRef(false);
+  const [addedTick, setAddedTick] = useState(0);
+  // The trial's last-days line over the list: one ask at a time there.
+  const vaultLockedRef = useRef(false);
+  /** When the trial's open-time check last ran (onOpenAfterTrial). */
+  const trialCheckedAt = useRef(0);
+  /** Something over the list, or the vault locked: no trial screen now. */
+  const trialBusy = () => overlayOpenRef.current || vaultLockedRef.current;
+  const noteAdded = () => {
+    trialAskPending.current = true;
+    setAddedTick(n => n + 1);
+  };
 
   // Load saved preferences
   useEffect(() => {
@@ -871,6 +894,7 @@ function App() {
         return false;
       }
       if (added.added === 0 && !added.updated) void reportAddFail('qr', 'all_already_here');
+      if (added.added > 0) noteAdded();
       const result = { ...added, unsupported };
       reload();
       revealAccount(account[0]);
@@ -906,6 +930,7 @@ function App() {
     }
     revealAccount(account);
     toast('success', account.group ? t('accounts.addedToGroup', account.group) : t('accounts.added'));
+    noteAdded();
     return true;
   };
 
@@ -1462,6 +1487,7 @@ function App() {
       await markBackupDone((await getAccounts()).length);
       setShowBackupReminder(false);
       reload();
+      if (outcome.added > 0) noteAdded();
     }
     toast(outcome.kind, outcome.message);
   };
@@ -1601,6 +1627,8 @@ function App() {
         return;
       }
       if (added.added === 0 && !added.updated) void reportAddFail('import', 'all_already_here');
+      // Not between the codes of a Google Authenticator export: after its last.
+      if (added.added > 0 && !(parsed.batch && parsed.batch.index < parsed.batch.total)) noteAdded();
       result = { ...added, unsupported: parsed.skipped ?? 0 };
     } catch (error) {
       console.error('Could not save the scanned accounts:', error);
@@ -1638,12 +1666,33 @@ function App() {
       whatsNewVersion ||
       dialogOpen ||
       paywallOpen ||
+      backupOfferOpen ||
       showTransfer
   );
+  overlayOpenRef.current = overlayOpen;
+
+  // An add makes the free cloud backup trial due (billing/backup-trial.ts): its
+  // screen comes on the first open an hour on, not over the code just added.
+  // Once whatever screen added it has closed: a Google Authenticator export
+  // scanned code by code keeps the add screen open, and the last code counts.
+  useEffect(() => {
+    if (overlayOpen || !trialAskPending.current) return;
+    trialAskPending.current = false;
+    void afterAccountsAdded();
+  }, [overlayOpen, addedTick]);
   /** A right-click menu or the selection bar's list is open — it has the keys. */
   const menuOpen = cardMenu !== null || selectionMenu !== null;
 
   useEffect(() => subscribeFeedback(state => setDialogOpen(state.dialog !== null)), []);
+  useEffect(
+    () =>
+      subscribeBackupOffer(request => {
+        setBackupOfferOpen(request !== null);
+        // An ask of its own: no rating prompt after it.
+        if (request) setShowReviewPrompt(false);
+      }),
+    []
+  );
   useEffect(
     () =>
       subscribePaywall(request => {
@@ -1664,7 +1713,17 @@ function App() {
   //
   // The Undo toast is a third: it holds the account it would put back.
   useEffect(() => {
+    const wasLocked = vaultLockedRef.current;
+    vaultLockedRef.current = vault.enabled === null || (vault.enabled === true && vault.locked);
+    // Unlocked: the open's trial check found the vault locked (auto-lock is 15
+    // minutes, the ask waits an hour), so it runs now.
+    if (wasLocked && !vaultLockedRef.current && firstBillingSyncDone.current) {
+      trialCheckedAt.current = Date.now();
+      void onOpenAfterTrial(trialBusy);
+    }
     if (vault.enabled === true && vault.locked) {
+      // It names the accounts; nothing of them stays over the lock screen.
+      closeBackupOffer();
       setEditingAccount(null);
       setSharingAccount(null);
       // Add to phone shows every secret as QR codes: it goes with the lock too.
@@ -1860,21 +1919,24 @@ function App() {
     const count = accounts.length;
     // Nothing for a banner to stand over; the first account added later must
     // not bring a spinner either.
-    if (count === 0 || (backupReminderDecidedFor === count && vaultPromptDecidedFor === count)) {
+    if (count === 0 || (backupReminderDecidedFor === count && vaultPromptDecidedFor === count && trialLines.decided)) {
       setNoticesSettled(true);
       return;
     }
     const timer = setTimeout(() => setNoticesSettled(true), NOTICE_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [noticesSettled, accountsReadable, accounts.length, backupReminderDecidedFor, vaultPromptDecidedFor]);
+  }, [noticesSettled, accountsReadable, accounts.length, backupReminderDecidedFor, vaultPromptDecidedFor, trialLines.decided]);
 
   // The vault offer is the notice up top that gives way to all the others — an
   // error, the clock warning, the backup reminder — so
   // its three showings are counted when it is on screen, not when it is due.
   // Counted when due, someone with a backup reminder up on every open spent all
   // three without once seeing the offer.
-  const vaultPromptVisible =
-    showVaultPrompt && !showBackupReminder && !error && timeOffsetSec === null && !showSettings;
+  // Not next to the cloud backup trial's line over the list (its last days, or
+  // accounts outside the frozen copy): one ask at a time, the line first
+  // (owner 2026-12-08). It comes back once the line is closed or gone.
+  const trialLineDue = !trialLines.decided || trialLines.ending !== null || trialLines.lapsed !== null;
+  const vaultPromptVisible = showVaultPrompt && !showBackupReminder && !error && timeOffsetSec === null && !showSettings && !trialLineDue;
   // The server's vault banner asks what VaultPrompt asks, so never both at once.
   const offersVaultBanner = offersVault && accounts.length > 0 && !vaultPromptVisible;
   const vaultPromptCounted = useRef(false);
@@ -1937,6 +1999,10 @@ function App() {
       await syncBilling({ force: await hasPendingCheckout() });
       firstBillingSyncDone.current = true;
       await settleHeldAdd();
+      // A free cloud backup trial that ended since the last open: said once, in
+      // full; and an add's ask, an hour on.
+      trialCheckedAt.current = Date.now();
+      await onOpenAfterTrial(trialBusy);
     };
     const idle = (window as Window & { requestIdleCallback?: (cb: () => void) => number }).requestIdleCallback;
     const handle = idle ? idle(() => void run()) : window.setTimeout(() => void run(), 500);
@@ -1945,6 +2011,12 @@ function App() {
       void hasPendingCheckout().then(pending => {
         if (pending) void syncBilling({ force: true });
       });
+      // The side panel or the floating window, left open for hours: coming
+      // back to it is an open too, for the trial's ask an hour after an add.
+      if (firstBillingSyncDone.current && Date.now() - trialCheckedAt.current > 10 * 60_000) {
+        trialCheckedAt.current = Date.now();
+        void onOpenAfterTrial(trialBusy);
+      }
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
@@ -2106,6 +2178,7 @@ function App() {
           <SupportFooter language={language} onLanguageChange={handleLanguageChange} />
           <FeedbackHost />
           <PaywallHost language={language} />
+          <BackupOfferHost language={language} />
         </div>
       </div>
     );
@@ -2344,14 +2417,16 @@ function App() {
             {/* Above the tab's own sections, whichever tab is up, when the
                 server's banner stands here (ServerBanner). Outside the panels:
                 inside one it would be shown, and counted as shown, once per tab. */}
-            <ServerBanner
-              language={language}
-              place="settings"
-              offersVault={offersVaultBanner}
-              hasAccounts={accounts.length > 0}
-              onVault={() => setShowVaultSetup(true)}
-              onPhone={() => setShowTransfer(true)}
-            />
+            {!trialLines.quiet && (
+              <ServerBanner
+                language={language}
+                place="settings"
+                offersVault={offersVaultBanner}
+                hasAccounts={accounts.length > 0}
+                onVault={() => setShowVaultSetup(true)}
+                onPhone={() => setShowTransfer(true)}
+              />
+            )}
 
             {/* What the gear opens on, and it is the extension itself: its
                 language, how it looks, what the list shows, the window it opens
@@ -2585,7 +2660,13 @@ function App() {
             <SettingsPanel idBase="settings" id="backup" label={settingsTabLabel.backup} active={settingsTab === 'backup'}>
               <SettingsSection title={t('settings.backupRestore')}>
                 <div className="p-3">
-                  <ExportImport onImportComplete={reload} onExportComplete={() => setShowBackupReminder(false)} language={language} />
+                  <ExportImport
+                    onImportComplete={() => {
+                      reload();
+                      // An import is an add too: the trial's ask waits an hour from it.
+                      noteAdded();
+                    }}
+                    onExportComplete={() => setShowBackupReminder(false)} language={language} />
                 </div>
 
                 {/* Always here, whatever state the list is in: the copies are most
@@ -2787,7 +2868,16 @@ function App() {
                 under the password offer or the backup reminder: one ask at a
                 time over the codes — the offer comes at most three times and
                 "Not now" puts it off for two weeks, so the banner's turn comes. */}
-            {!isFiltered && whatsNewVersion === null && !vaultPromptVisible && !showBackupReminder && (
+            {/* The free cloud backup trial's last days: when it ends, and the
+                way to keep it (BackupTrialBits). */}
+            {!isFiltered && whatsNewVersion === null && trialLines.ending && (
+              <TrialEndingLine language={language} due={trialLines.ending} onClose={trialLines.closeEnding} />
+            )}
+            {/* Once it is over: only while some account is outside the frozen copy. */}
+            {!isFiltered && whatsNewVersion === null && !showBackupReminder && !trialLines.ending && trialLines.lapsed && (
+              <LapsedLine language={language} lapsed={trialLines.lapsed} onClose={trialLines.closeLapsed} />
+            )}
+            {!isFiltered && whatsNewVersion === null && !vaultPromptVisible && !showBackupReminder && !trialLineDue && !trialLines.quiet && (
               <ServerBanner
                 language={language}
                 place="accounts"
@@ -3164,6 +3254,7 @@ function App() {
 
       <FeedbackHost />
       <PaywallHost language={language} />
+      <BackupOfferHost language={language} />
       </div>
     </div>
   );

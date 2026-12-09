@@ -122,4 +122,7 @@ export const WHATS_NEW: Record<string, UpdateHighlightKey[]> = {
     'update.feature.addToPhone',
     'update.feature.saferFill',
   ],
+  // 1.16.5 is quiet on purpose (owner 2026-12-08): its one new thing, the free
+  // cloud backup trial, is a test shown to one install in ten after it adds an
+  // account. A modal for everyone would announce what the other nine never get.
 };

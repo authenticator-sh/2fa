@@ -10,7 +10,10 @@ import type { PaywallRequest, PaywallResult, PaywallTrigger } from '@/billing/br
 import { track } from '@/billing/events';
 import { formatPrice, monthlyEquivalent, yearlySaving } from '@/billing/format';
 import { billingErrorMessage } from '@/billing/messages';
-import { BILLING_KEYS, readEntitlement, readInstall, readPolicy } from '@/billing/state';
+import { BILLING_KEYS, isPro, readEntitlement, readInstall, readPolicy } from '@/billing/state';
+import { readUnprotected, trialPhase, withDate, type TrialPhase } from '@/billing/backup-trial';
+import { accountLabel } from '@/utils/account-label';
+import type { Account } from '@/types';
 import { syncBilling, syncFromWorker } from '@/billing/sync';
 import type { DisplayPrice, PaywallIcon, Policy } from '@/billing/types';
 import { serverTextLanguage } from '@/utils/language';
@@ -38,8 +41,15 @@ interface PaywallProps {
   request: PaywallRequest;
 }
 
-/** Opened to sell the backup: its "Turn on" or the banner over Settings. */
-const isBackupTrigger = (trigger: PaywallTrigger): boolean => trigger === 'backup' || trigger === 'backup_banner';
+/** Opened to sell the backup: its "Turn on", the banner over Settings, or the free trial's keep and end. */
+const isBackupTrigger = (trigger: PaywallTrigger): boolean =>
+  trigger === 'backup' || trigger === 'backup_banner' || trigger === 'backup_keep' || trigger === 'backup_lapsed';
+
+/** Opened by the free cloud backup trial (billing/backup-trial.ts): its own words, when they came. */
+const isTrialTrigger = (trigger: PaywallTrigger): boolean => trigger === 'backup_keep' || trigger === 'backup_lapsed';
+
+/** At most this many of the accounts the copy lacks are named; the rest are counted. */
+const UNPROTECTED_SHOWN = 4;
 
 // Every word above the plans, and the payment line, is the server's
 // (policy.paywall.content, 2026-11-03: "the paywall comes wholly from the
@@ -82,6 +92,16 @@ export default function Paywall({ language, request }: PaywallProps) {
   const viewed = useRef(false);
   const settled = useRef(false);
   const closeRecorded = useRef(false);
+  // The free trial's state, for the words of the two paywalls it opens; and
+  // after it ended, the accounts the copy lacks.
+  const [phase, setPhase] = useState<TrialPhase | null>(null);
+  const [unprotected, setUnprotected] = useState<Account[]>([]);
+  useEffect(() => {
+    if (!isTrialTrigger(request.trigger)) return;
+    void trialPhase().then(setPhase);
+    if (request.trigger === 'backup_lapsed') void readUnprotected().then(setUnprotected);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const load = async (allowSync: boolean) => {
     setPolicy('loading');
@@ -124,7 +144,17 @@ export default function Paywall({ language, request }: PaywallProps) {
       // experiments' uninstall check is about.
       void track('paywall_view', {
         trigger: request.trigger,
-        copy: bannerPaywallText(policy) ? 'banner' : isBackupTrigger(request.trigger) ? 'backup' : policy.paywall.text?.lang === serverTextLanguage(language) ? 'custom' : policy.paywall.copy,
+        copy: bannerPaywallText(policy)
+          ? 'banner'
+          : isTrialTrigger(request.trigger) && policy.paywall.content?.trial
+            ? request.trigger === 'backup_keep'
+              ? 'trial_keep'
+              : 'trial_lapsed'
+            : isBackupTrigger(request.trigger)
+              ? 'backup'
+              : policy.paywall.text?.lang === serverTextLanguage(language)
+                ? 'custom'
+                : policy.paywall.copy,
         plans: plans.join(','),
         ...(request.banner ? { banner: request.banner } : {}),
       }).then(() => syncFromWorker());
@@ -178,7 +208,8 @@ export default function Paywall({ language, request }: PaywallProps) {
 
   const holdsPro = async () => {
     const install = await readInstall();
-    return !!install && !!(await readEntitlement(install.id));
+    // Pro, not a cloud backup trial: the trial is what this paywall is often opened to end.
+    return !!install && isPro(await readEntitlement(install.id));
   };
 
   // A license can land while the paywall is open — a key typed on another of
@@ -199,7 +230,18 @@ export default function Paywall({ language, request }: PaywallProps) {
 
   const fromBackup = isBackupTrigger(request.trigger);
   const content = policy && policy !== 'loading' ? policy.paywall.content : null;
-  const part = content ? (fromBackup ? content.backup : content.limit) : null;
+  // The trial's own words when it opened this, with its date: "ends on 6
+  // January", "off since 6 January". Without them (an older policy, a trial
+  // the server no longer speaks of) the backup paywall's.
+  const trialPart = (() => {
+    const words = content?.trial;
+    if (!words || !phase) return null;
+    if (request.trigger === 'backup_keep' && phase.kind === 'on') return { ...words.keep, body: withDate(words.keep.body, phase.until, language) };
+    if (request.trigger === 'backup_lapsed' && phase.kind === 'lapsed') return { ...words.lapsed, body: withDate(words.lapsed.body, phase.since, language) };
+    return null;
+  })();
+  const part = content ? (trialPart ?? (fromBackup ? content.backup : content.limit)) : null;
+  const unprotectedLine = request.trigger === 'backup_lapsed' && trialPart && unprotected.length > 0 ? content?.trial?.lapsed.unprotected : null;
   // Words the banner that opened this paywall brought with it: they win over
   // the paywall's own, being about the very thing the person clicked.
   const fromBanner = policy && policy !== 'loading' ? bannerPaywallText(policy) : null;
@@ -386,6 +428,27 @@ export default function Paywall({ language, request }: PaywallProps) {
           <p className="relative mx-auto mt-2 max-w-sm text-balance text-sm leading-relaxed text-neutral-500 dark:text-neutral-400">
             {body}
           </p>
+          {/* The accounts the copy lacks: what the end of the trial costs, by name. */}
+          {unprotectedLine && (
+            <div className="relative mx-auto mt-3 max-w-sm">
+              <p className="text-xs font-medium text-neutral-700 dark:text-neutral-300">{unprotectedLine}</p>
+              <ul className="mt-1.5 flex flex-wrap justify-center gap-1.5">
+                {unprotected.slice(0, UNPROTECTED_SHOWN).map(account => (
+                  <li
+                    key={account.id}
+                    className="max-w-[10rem] truncate rounded-full border border-amber-300/70 bg-amber-50 px-2.5 py-0.5 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"
+                  >
+                    {accountLabel(account)}
+                  </li>
+                ))}
+                {unprotected.length > UNPROTECTED_SHOWN && (
+                  <li className="rounded-full border border-neutral-200 px-2.5 py-0.5 text-xs tabular-nums text-neutral-600 dark:border-neutral-800 dark:text-neutral-400">
+                    +{unprotected.length - UNPROTECTED_SHOWN}
+                  </li>
+                )}
+              </ul>
+            </div>
+          )}
           {limitLine && (
             <p className="relative mx-auto mt-2.5 inline-flex max-w-sm items-center gap-2 rounded-full border border-neutral-200 bg-white px-3 py-1 text-xs leading-snug text-neutral-700 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
               <span aria-hidden className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-accent-600 dark:bg-accent-300" />

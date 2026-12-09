@@ -60,6 +60,17 @@ export const EVENT_NAMES = [
   // Never the passkey, its id or anything it unlocks.
   'passkey_added',
   'passkey_fail',
+  // The free trial of cloud backup (backup-trial.ts): the full screen after an
+  // account is added — shown (`accounts`), and how it was left (`result`
+  // on/later/away, `secs`); the trial on with its first copy up (`accounts`),
+  // or what stopped it (`reason` as a code). The line over the accounts in the
+  // trial's last days: shown, closed. Counts only, never an account.
+  'backup_offer_view',
+  'backup_offer_close',
+  'backup_trial_on',
+  'backup_trial_fail',
+  'backup_ending_view',
+  'backup_ending_close',
 ] as const;
 
 export type EventName = (typeof EVENT_NAMES)[number];

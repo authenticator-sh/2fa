@@ -35,6 +35,37 @@ export interface PaywallContent {
   /** "4.8 · 200,000+ users", without the star; null = no line. */
   social: string | null;
   legal: string;
+  /** The cloud backup trial's words (billing/backup-trial.ts); null = this install has no trial to speak of. */
+  trial: TrialContent | null;
+}
+
+/**
+ * The cloud backup trial's words, the server's (server lib/policy/paywall.ts
+ * TrialContent). `{date}` is filled in here, as a date in the language on screen.
+ */
+export interface TrialContent {
+  /** The full screen after an account is added, and what it says once the copy is up. */
+  offer: PaywallPart & {
+    cta: string;
+    later: string;
+    note: string;
+    done_title: string;
+    done_body: string;
+    done_cta: string;
+    code: string;
+    code_hint: string;
+    /**
+     * Asked after "Got it": has the recovery code been written down. Null from
+     * a server without these words — then "Got it" just closes.
+     */
+    ask: { title: string; body: string; yes: string; copy: string; copied: string } | null;
+  };
+  /** The paywall during the trial. */
+  keep: PaywallPart;
+  /** The paywall once it is over; `unprotected` heads the accounts added since. */
+  lapsed: PaywallPart & { unprotected: string };
+  /** Settings' row and the line over the accounts. */
+  ui: { ending: string; ending_cta: string; until: string; keep: string; off: string; again: string };
 }
 
 export interface Policy {
@@ -65,6 +96,8 @@ export interface Policy {
   banners: Banner[];
   /** The notifications behind the bell (billing/notices.ts), newest first; empty = none, and no bell. */
   notices: Notice[];
+  /** Days of free cloud backup offered after an account is added (billing/backup-trial.ts); 0 = none. */
+  backup_trial: number;
   exps: { id: string; layer: string; var: string }[];
   /** When the server signed it (seconds), if it said. */
   iat: number | null;
@@ -114,7 +147,8 @@ export interface Notice {
 
 export interface Entitlement {
   lid: string;
-  kind: 'life' | 'comp' | 'sub' | 'pass';
+  /** `trial`: a free trial of cloud backup — features ['cloud_backup'] only, not Pro (isPro). */
+  kind: 'life' | 'comp' | 'sub' | 'pass' | 'trial';
   features: string[];
   /** When access ends (ms), null for lifetime. */
   until: number | null;
@@ -159,5 +193,7 @@ export type ApiErrorCode =
   | 'backup_off'
   /** Cloud backup: not the license's current code. */
   | 'backup_wrong_code'
+  /** No cloud backup trial for this install: none offered, or a license held or had. */
+  | 'trial_unavailable'
   | 'internal'
   | 'network';

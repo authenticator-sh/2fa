@@ -24,6 +24,7 @@ const suites = [
   ['restoring an automatic copy', () => import('./restore.test')],
   ['cloud backup', () => import('./cloud-backup.test')],
   ['cloud sync between devices', () => import('./cloud-sync.test')],
+  ['the free cloud backup trial', () => import('./backup-trial.test')],
   ['review prompt', () => import('./review-prompt.test')],
   ['the dot on the toolbar icon', () => import('./update-badge.test')],
   ['backup reminder', () => import('./backup-reminder.test')],

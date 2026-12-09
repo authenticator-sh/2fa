@@ -7,8 +7,23 @@
  * Where the paywall was opened from; `backup` is cloud backup's "Turn on" in
  * Settings, for anyone without Pro, `backup_banner` a server banner offering
  * the same, and `banner` a server banner that opens the paywall itself.
+ * `backup_keep` keeps the free cloud backup trial going (its last days' line,
+ * Settings) and `backup_lapsed` turns it back on once it is over
+ * (billing/backup-trial.ts).
  */
-export type PaywallTrigger = 'form' | 'qr' | 'migration' | 'file' | 'uri' | 'scan' | 'settings' | 'backup' | 'backup_banner' | 'banner';
+export type PaywallTrigger =
+  | 'form'
+  | 'qr'
+  | 'migration'
+  | 'file'
+  | 'uri'
+  | 'scan'
+  | 'settings'
+  | 'backup'
+  | 'backup_banner'
+  | 'banner'
+  | 'backup_keep'
+  | 'backup_lapsed';
 
 export interface LimitContext {
   /** Accounts already stored. */
@@ -62,6 +77,11 @@ export function hostPaywallElsewhere(): void {
 }
 export function isPaywallHostedElsewhere(): boolean {
   return hostedElsewhere;
+}
+
+/** Whether a paywall is on screen (or asked for) in this page. */
+export function isPaywallOpen(): boolean {
+  return current !== null;
 }
 
 export function subscribePaywall(listener: (request: PaywallRequest | null) => void): () => void {
@@ -119,4 +139,63 @@ export function setStoreRestore(restore: StoreRestore | null): void {
 
 export function getStoreRestore(): StoreRestore | null {
   return storeRestore;
+}
+
+// ─── The free cloud backup trial's offer ─────────────────────────────────────
+
+/**
+ * - `on`: cloud backup was turned on, free, and its first copy is up.
+ * - `later`: "Not now", the cross, Escape.
+ */
+export type BackupOfferResult = 'on' | 'later';
+
+export interface BackupOfferRequest {
+  id: number;
+  resolve: (result: BackupOfferResult) => void;
+}
+
+let offer: BackupOfferRequest | null = null;
+let nextOfferId = 1;
+const offerListeners = new Set<(request: BackupOfferRequest | null) => void>();
+
+function emitOffer(): void {
+  for (const listener of offerListeners) listener(offer);
+}
+
+/** Closes the free trial's offer as "Not now" — the vault locked under it. */
+export function closeBackupOffer(): void {
+  offer?.resolve('later');
+}
+
+/** Whether the free trial's offer is on screen in this page. */
+export function isBackupOfferOpen(): boolean {
+  return offer !== null;
+}
+
+export function subscribeBackupOffer(listener: (request: BackupOfferRequest | null) => void): () => void {
+  offerListeners.add(listener);
+  listener(offer);
+  return () => offerListeners.delete(listener);
+}
+
+/**
+ * Shows the free trial of cloud backup on the whole screen (billing/backup-trial.ts
+ * decides when; <BackupOfferHost/> draws it); resolves when it closes.
+ */
+export function openBackupOffer(): Promise<BackupOfferResult> {
+  offer?.resolve('later');
+  return new Promise(resolve => {
+    const id = nextOfferId++;
+    offer = {
+      id,
+      resolve: result => {
+        if (offer?.id === id) {
+          offer = null;
+          emitOffer();
+        }
+        resolve(result);
+      },
+    };
+    emitOffer();
+  });
 }

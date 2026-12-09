@@ -438,7 +438,8 @@ The extension never sends your secrets, account names, issuers, codes or the sit
 | `https://www.authenticator.sh/uninstall?i=<install id>&s=<stage>` | After uninstall (Chrome API) | Opens feedback page, which reports the removal to our server by that id, with how far a new install got towards a first account (`opened`, `pick:ga`, `fail:camera:camera_denied`…), and links an optional answer to it |
 | `https://api.authenticator.sh/v1/sync`      | Once a day (browser start or popup open, after it has rendered); in a new install's first three days also within minutes of a step towards a first account | Check-in — see [What is sent to our server](#what-is-sent-to-our-server) |
 | `https://api.authenticator.sh/v1/checkout`, `/v1/license/*`, `/v1/portal` | User starts a purchase, enters a key, restores a purchase or manages a subscription | Pro |
-| `https://api.authenticator.sh/v1/backup/*` | Cloud backup is on and the list changed (popup open); Settings → Backup & Restore opened with Pro or with cloud backup on (the list of copies); or the user turns it on or off, backs up, restores or starts over | Pro cloud backup — encrypted copies, see [Cloud backup](#cloud-backup-pro-off-until-you-turn-it-on) |
+| `https://api.authenticator.sh/v1/backup/*` | Cloud backup is on and the list changed (popup open); Settings → Backup & Restore opened with Pro or with cloud backup on (the list of copies); or the user turns it on or off, backs up, restores or starts over | Cloud backup (Pro or its free trial) — encrypted copies, see [Cloud backup](#cloud-backup-pro-off-until-you-turn-it-on) |
+| `https://api.authenticator.sh/v1/backup/trial` | The user presses **Turn on** on the free cloud backup offer (only installations the policy offers it to) | Starts the trial license — the install id only, see [Free trial](#cloud-backup-pro-off-until-you-turn-it-on) |
 | `https://checkout.stripe.com/…`, `https://billing.stripe.com/…` | User starts a purchase or manages a subscription | Stripe Checkout and customer portal, in a new tab |
 | `https://chromewebstore.google.com/.../reviews` | User takes the rating prompt | Opens the Web Store review form |
 | `https://www.authenticator.sh/support`      | User clicks "Help & support"  | Opens the support page         |
@@ -551,6 +552,21 @@ check-in sends only their number).
   browser and from Chrome sync; the other browsers stop on their next copy.
   Lost the code: **start over with your license key** deletes the copies so a
   new code can be made.
+- **Free trial** (from 1.16.5, `src/billing/backup-trial.ts`). Some new
+  installations are offered cloud backup free for a set number of days — the
+  server's policy says how many (an experiment's arm), and only an
+  installation that never held a license is offered it, once. **Turn on**
+  asks our server for a trial license (`/v1/backup/trial`, the install id
+  only): a license of its own, with no email and no payment, that grants cloud
+  backup and nothing else — the account limit stays, and nothing that asks
+  "is this Pro" says yes. The extension then makes the backup recovery code
+  itself, without asking to type it back, and offers to show it; Settings
+  shows it any time. The trial's key is not shown; it is kept like a bought
+  key — in this browser, and in Chrome sync only where sync holds no key — so
+  the person's other Chrome profiles use the same trial. When the days are
+  over, the copy stops updating and is kept, restorable, for 90 days, then
+  deleted — as after Pro ends. Buying Pro in a browser that had the trial
+  carries the copies and the code over to the license bought.
 
 ## What is sent to our server
 

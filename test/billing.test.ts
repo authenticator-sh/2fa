@@ -413,12 +413,12 @@ export async function run(): Promise<void> {
     clearBilling();
     const install = await state.ensureInstall({ reason: 'update', previousVersion: '1.13.3' });
     await chrome.storage.local.set({ billingEntitlement: await sign(entitlementPayload(install.id, now() + 3600)) });
-    await state.writeSyncedLicenseKey('2FA-AAAA-BBBB-CCCC-DDDD-EEEE');
-    check('marker and key in sync', areas.sync.billingLegacy === true && areas.sync.billingLicenseKey === '2FA-AAAA-BBBB-CCCC-DDDD-EEEE');
+    await state.writeSyncedLicenseKey('2FA-AAAA-BBBB-CCCC-EEEE-ABCD');
+    check('marker and key in sync', areas.sync.billingLegacy === true && areas.sync.billingLicenseKey === '2FA-AAAA-BBBB-CCCC-EEEE-ABCD');
     await storage.setSyncEnabled(false);
     check('turning sync off takes both', !('billingLegacy' in areas.sync) && !('billingLicenseKey' in areas.sync));
     await storage.setSyncEnabled(true);
-    check('turning it on puts both back', areas.sync.billingLegacy === true && areas.sync.billingLicenseKey === '2FA-AAAA-BBBB-CCCC-DDDD-EEEE');
+    check('turning it on puts both back', areas.sync.billingLegacy === true && areas.sync.billingLicenseKey === '2FA-AAAA-BBBB-CCCC-EEEE-ABCD');
 
     delete areas.sync.billingLegacy;
     await state.reassertSyncedFacts();

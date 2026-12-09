@@ -34,6 +34,10 @@ import {
   readPolicyPayload,
   readLocalLicenseKey,
   readSyncedLicenseKey,
+  rememberTrial,
+  isPro,
+  keepTrialKey,
+  readTrialKey,
   wasRemovedHere,
   reassertSyncedFacts,
   storeTokens,
@@ -322,12 +326,17 @@ export async function applySyncResponse(install: InstallRecord, response: SyncRe
   }
 
   await storeTokens({ policy: response.policy, entitlement, verifiedAt: Date.now() });
+  if (entitlement) await rememberTrial(await readEntitlement(install.id));
   if (entitlement) {
     await chrome.storage.local.remove(BILLING_KEYS.pendingCheckout);
     // The key of what this install bought: kept, and offered to the person's
     // other profiles through Chrome sync like a key typed in. A key other than
     // the one held here is a newer purchase, and replaces it in both places.
-    if (typeof response.key === 'string' && /^[0-9A-Za-z-]{10,64}$/.test(response.key)) {
+    const kind = (await readEntitlement(install.id))?.kind;
+    if (kind === 'trial' && typeof response.key === 'string' && /^[0-9A-Za-z-]{10,64}$/.test(response.key)) {
+      // A cloud backup trial's key: kept apart from bought keys (keepTrialKey).
+      await keepTrialKey(response.key);
+    } else if (typeof response.key === 'string' && /^[0-9A-Za-z-]{10,64}$/.test(response.key)) {
       const held = await readLocalLicenseKey();
       const incoming = normalizeLicenseKey(response.key);
       if (held === null || incoming === null || incoming !== normalizeLicenseKey(held)) await writeSyncedLicenseKey(response.key);
@@ -342,9 +351,18 @@ export async function applySyncResponse(install: InstallRecord, response: SyncRe
  * sync; try it here once a day while this install holds no license.
  */
 async function maybeActivateSyncedKey(install: InstallRecord): Promise<void> {
-  if (await readEntitlement(install.id)) return;
+  // Pro held here: nothing to take. A cloud backup trial is not: a key bought
+  // on another profile replaces it, and the server moves the trial's backup
+  // to it (license/service.ts activateByKey). A trial key never replaces
+  // anything — the server refuses it over a license held.
+  if (isPro(await readEntitlement(install.id))) return;
   const key = await readSyncedLicenseKey();
   if (!key) return;
+  // A key this install holds already — its own, or its trial's put in sync
+  // from here: activating it again would only say what the server knows.
+  for (const own of [await readLocalLicenseKey(), await readTrialKey()]) {
+    if (own !== null && normalizeLicenseKey(own) === normalizeLicenseKey(key)) return;
+  }
   // Removed from this device on purpose ("Remove Pro from this device").
   if (await wasRemovedHere(key)) return;
   const last = await localGet<LastSync>(BILLING_KEYS.lastSync);
@@ -353,8 +371,10 @@ async function maybeActivateSyncedKey(install: InstallRecord): Promise<void> {
   try {
     const { entitlement } = await post<{ entitlement: string }>('/v1/license/activate', { iid: install.id, key, method: 'sync' });
     const verified = await verifyToken(entitlement, install.id);
-    if (verified && readEntitlementPayload(verified)) {
+    const read = verified ? readEntitlementPayload(verified) : null;
+    if (read) {
       await storeTokens({ entitlement });
+      await rememberTrial(read);
       await chrome.storage.local.set({ [BILLING_KEYS.keyFromSync]: key }).catch(() => {});
     }
   } catch {

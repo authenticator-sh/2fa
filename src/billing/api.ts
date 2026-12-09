@@ -32,6 +32,7 @@ const KNOWN: readonly ApiErrorCode[] = [
   'backup_not_found',
   'backup_off',
   'backup_wrong_code',
+  'trial_unavailable',
   'internal',
 ];
 

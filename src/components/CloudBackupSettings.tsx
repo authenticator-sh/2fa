@@ -5,6 +5,8 @@ import { CloudBackupSetupModal } from '@/components/CloudBackupSetupModal';
 import { describeAge, resultMessage, startOfLine } from '@/components/RestoreBackups';
 import { createT, type Language } from '@/utils/i18n';
 import { useCloudSyncStatus } from '@/components/CloudSyncIndicator';
+import { useTrialView } from '@/components/BackupTrialBits';
+import { withDate } from '@/billing/backup-trial';
 import { confirmDialog, toast } from '@/utils/ui-feedback';
 import { VaultLockedError } from '@/utils/vault';
 import { activateLicenseKey } from '@/billing/actions';
@@ -31,7 +33,7 @@ import {
   type CodeState,
 } from '@/billing/cloud-backup';
 import { billingErrorMessage } from '@/billing/messages';
-import { readEntitlement, readInstall, readPolicy } from '@/billing/state';
+import { isPro, readEntitlement, readInstall, readPolicy, readSyncedLicenseKey, readTrialKey } from '@/billing/state';
 import { hasPendingCheckout, syncBilling } from '@/billing/sync';
 import type { Entitlement } from '@/billing/types';
 
@@ -80,7 +82,8 @@ export async function readCloudBackupLocal(): Promise<LocalState> {
   ]);
   return {
     entitlement,
-    hasPro: !!anyPro,
+    // A cloud backup trial is not Pro (isPro): its holder is offered Pro.
+    hasPro: isPro(anyPro),
     code,
     lastUploadAt: upload.at,
     failedAt: upload.failedAt,
@@ -171,6 +174,7 @@ export function CloudBackupSettings({ language, onRestored }: CloudBackupSetting
   const t = createT(language);
   const [local, refreshLocal] = useCloudBackupLocal();
   const syncStatus = useCloudSyncStatus();
+  const trial = useTrialView();
   const [server, setServer] = useState<Server>({ status: 'idle' });
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -588,13 +592,34 @@ export function CloudBackupSettings({ language, onRestored }: CloudBackupSetting
   // header's cloud says so too (useCloudSyncStatus).
   const failedLast =
     (local.failedAt !== null && (local.lastUploadAt === null || local.failedAt > local.lastUploadAt)) || syncStatus.state === 'error';
-  const status = !local.entitlement
+  // The free trial's (billing/backup-trial.ts): "free until 6 January" beside
+  // the usual line while it runs, "off since 6 January" once it is over —
+  // each with the way to keep it or turn it on again.
+  const trialWords = trial.words;
+  const trialOn = trial.phase.kind === 'on' && !!trialWords && local.entitlement?.kind === 'trial';
+  const trialLapsed = trial.phase.kind === 'lapsed' && !!trialWords && !local.entitlement;
+  const usual = !local.entitlement
     ? t('cloud.lapsed')
     : failedLast
       ? t('cloud.lastFailed')
       : local.lastUploadAt !== null
         ? t('cloud.onLast', age(local.lastUploadAt, t))
         : t('cloud.onNoCopy');
+  const status =
+    trialLapsed && trial.phase.kind === 'lapsed'
+      ? withDate(trialWords!.ui.off, trial.phase.since, language)
+      : trialOn && trial.phase.kind === 'on'
+        ? `${usual} · ${withDate(trialWords!.ui.until, trial.phase.until, language)}`
+        : usual;
+  const trialButton = (trigger: 'backup_keep' | 'backup_lapsed', label: string) => (
+    <button
+      type="button"
+      onClick={() => void openPaywall({ trigger })}
+      className={trigger === 'backup_lapsed' ? settingsButton.primary : settingsButton.secondary}
+    >
+      {label}
+    </button>
+  );
 
   const turnOff = async () => {
     const ok = await confirmDialog({
@@ -617,7 +642,9 @@ export function CloudBackupSettings({ language, onRestored }: CloudBackupSetting
       hint={status}
       tone={local.entitlement && !failedLast ? 'ok' : 'warn'}
       control={
-        local.entitlement ? (
+        trialLapsed ? (
+          trialButton('backup_lapsed', trialWords!.ui.again)
+        ) : local.entitlement ? (
           <button
             type="button"
             disabled={busy !== null}
@@ -639,6 +666,7 @@ export function CloudBackupSettings({ language, onRestored }: CloudBackupSetting
       }
     >
       {local.entitlement && <p className="mt-1 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">{t('cloud.syncHint')}</p>}
+      {trialOn && <div className="mt-2">{trialButton('backup_keep', trialWords!.ui.keep)}</div>}
       {copies.length > 0 && copyList(copies)}
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <button type="button" onClick={() => setShowCode(open => !open)} aria-expanded={showCode} className={settingsButton.link}>
@@ -677,6 +705,14 @@ function RestoreWithKey({ language, copyList }: RestoreWithKeyProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<{ copies: CloudBackupSummary[]; key: string; code: string } | null>(null);
+  // A key another profile left in Chrome sync — bought, or a free trial's,
+  // which nobody was ever shown: filled in, so its copies can be found.
+  useEffect(() => {
+    void (async () => {
+      const known = (await readSyncedLicenseKey().catch(() => null)) ?? (await readTrialKey().catch(() => null));
+      if (known) setKey(current => current || known);
+    })();
+  }, []);
 
   const find = async () => {
     setBusy(true);

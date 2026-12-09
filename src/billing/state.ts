@@ -13,7 +13,7 @@ import { readNotices } from './notices';
 import { BILLING_FIRST_VERSION, BILLING_RELEASE_DATE } from './config';
 import { serverSilent, UNGATED, type GateSnapshot } from './gate';
 import { verifyToken } from './jws';
-import type { DisplayPrice, Entitlement, InstallRecord, LegacySource, PaywallContent, PaywallIcon, PaywallPart, Policy } from './types';
+import type { DisplayPrice, Entitlement, InstallRecord, LegacySource, PaywallContent, PaywallIcon, PaywallPart, Policy, TrialContent } from './types';
 
 export const BILLING_KEYS = {
   install: 'billingInstall',
@@ -44,6 +44,23 @@ export const BILLING_KEYS = {
    * profile removed it first) and the key known nowhere else here.
    */
   keyFromSync: 'billingKeyFromSync',
+  /**
+   * The cloud backup trial this install had (backup-trial.ts): its license and
+   * when it ends — kept after it ends, which is what "off since" is said from.
+   * Gone once Pro is bought.
+   */
+  backupTrial: 'billingBackupTrial',
+  /** How often, and when last, the trial's full screens were shown here (backup-trial.ts). */
+  backupTrialShown: 'billingBackupTrialShown',
+  /**
+   * The cloud backup trial's key, never shown. Apart from `licenseKey` on
+   * purpose: that one is a bought key, put back in sync on every check-in and
+   * remembered by "Remove Pro" — a trial's there fought a bought key in sync
+   * and outlived the trial (review 2026-12-07).
+   */
+  trialKey: 'billingTrialKey',
+  /** "Turn on for free" was pressed and the backup is not on yet: finished on the next open. */
+  backupTrialStarting: 'billingBackupTrialStarting',
 } as const;
 
 export const BILLING_SYNC_KEYS = {
@@ -387,11 +404,11 @@ const plainText = (s: unknown, max: number): string | null => {
   return text.length > 0 && text.length <= max ? text : null;
 };
 
-function readPaywallPart(value: unknown): PaywallPart | null {
+function readPaywallPart(value: unknown, bodyMax = 300): PaywallPart | null {
   if (!value || typeof value !== 'object') return null;
   const v = value as Record<string, unknown>;
   const title = plainText(v.title, 80);
-  const body = plainText(v.body, 300);
+  const body = plainText(v.body, bodyMax);
   if (!title || !body) return null;
   // A point with a mark this build cannot draw, or no text, is left out; the
   // row holds three (the columns are 88px in the small popup).
@@ -408,6 +425,56 @@ function readPaywallPart(value: unknown): PaywallPart | null {
 }
 
 /**
+ * The cloud backup trial's words: all of them or none — a screen with a
+ * button and no words on it, or the other way round, is not shown.
+ */
+function readTrialContent(value: unknown): TrialContent | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  const o = (v.offer ?? {}) as Record<string, unknown>;
+  const l = (v.lapsed ?? {}) as Record<string, unknown>;
+  const u = (v.ui ?? {}) as Record<string, unknown>;
+  const offerPart = readPaywallPart(v.offer, 400);
+  const keep = readPaywallPart(v.keep, 400);
+  const lapsedPart = readPaywallPart(v.lapsed, 400);
+  const short = (s: unknown) => plainText(s, 100);
+  const long = (s: unknown) => plainText(s, 200);
+  const offer = offerPart && {
+    ...offerPart,
+    cta: short(o.cta),
+    later: short(o.later),
+    note: long(o.note),
+    done_title: long(o.done_title),
+    done_body: long(o.done_body),
+    done_cta: short(o.done_cta),
+    code: short(o.code),
+    code_hint: long(o.code_hint),
+    ask: null as TrialContent['offer']['ask'],
+  };
+  // The question after "Got it" is all there or not asked.
+  const ask = { title: long(o.ask), body: long(o.ask_body), yes: short(o.ask_yes), copy: short(o.copy), copied: short(o.copied) };
+  if (offer && ask.title && ask.body && ask.yes && ask.copy && ask.copied) offer.ask = { title: ask.title, body: ask.body, yes: ask.yes, copy: ask.copy, copied: ask.copied };
+  const ui = {
+    ending: short(u.ending),
+    ending_cta: short(u.ending_cta),
+    until: short(u.until),
+    keep: short(u.keep),
+    off: short(u.off),
+    again: short(u.again),
+  };
+  const unprotected = short(l.unprotected);
+  if (!offer || !keep || !lapsedPart || !unprotected) return null;
+  // `ask` may be null (an older server): the rest may not.
+  if (Object.entries(offer).some(([k, x]) => k !== 'ask' && x === null) || Object.values(ui).some(x => x === null)) return null;
+  return {
+    offer: offer as TrialContent['offer'],
+    keep,
+    lapsed: { ...lapsedPart, unprotected },
+    ui: ui as TrialContent['ui'],
+  };
+}
+
+/**
  * The paywall's words from the server. Both paywalls and the payment line
  * have to be there and readable, or there is no content: a paywall with half
  * its words, or none, is worse than "unavailable, try again".
@@ -419,7 +486,7 @@ function readPaywallContent(value: unknown): PaywallContent | null {
   const backup = readPaywallPart(v.backup);
   const legal = plainText(v.legal, 200);
   if (typeof v.lang !== 'string' || !/^[a-z]{2,3}$/.test(v.lang) || !limit || !backup || !legal) return null;
-  return { lang: v.lang, limit, backup, social: plainText(v.social, 60), legal };
+  return { lang: v.lang, limit, backup, social: plainText(v.social, 60), legal, trial: readTrialContent(v.trial) };
 }
 
 /** A signed policy payload as the paywall reads it; malformed fields fall back safely. */
@@ -448,6 +515,7 @@ export function readPolicyPayload(payload: Record<string, unknown>): Policy | nu
     // Absent from a policy issued before banners were the server's: the backup banner 1.15.0 showed by itself.
     banners: 'banner' in payload ? readBanners(payload.banner) : [SHIPPED_BANNER],
     notices: readNotices(payload.notices),
+    backup_trial: Math.min(90, Math.max(0, Math.floor(num(payload.backup_trial) ?? 0))),
     iat: num(payload.iat),
     exps: Array.isArray(payload.exps)
       ? payload.exps.filter(
@@ -466,7 +534,7 @@ export async function readPolicy(iid: string): Promise<Policy | null> {
 export function readEntitlementPayload(verified: { payload: Record<string, unknown>; exp: number | null }): Entitlement | null {
   const p = verified.payload;
   if (p.typ !== 'ent' || typeof p.lid !== 'string' || verified.exp === null) return null;
-  const kind = p.kind === 'life' || p.kind === 'comp' || p.kind === 'sub' || p.kind === 'pass' ? p.kind : null;
+  const kind = p.kind === 'life' || p.kind === 'comp' || p.kind === 'sub' || p.kind === 'pass' || p.kind === 'trial' ? p.kind : null;
   if (!kind) return null;
   return {
     lid: p.lid,
@@ -476,6 +544,71 @@ export function readEntitlementPayload(verified: { payload: Record<string, unkno
     key_hint: typeof p.key_hint === 'string' ? p.key_hint : '',
     expiresAt: verified.exp * 1000,
   };
+}
+
+export interface TrialRecord {
+  lid: string;
+  /** When the trial ends (ms). */
+  until: number;
+}
+
+/** The trial key this install holds, if any (BILLING_KEYS.trialKey). */
+export async function readTrialKey(): Promise<string | null> {
+  const key = await localGet<string>(BILLING_KEYS.trialKey);
+  return typeof key === 'string' && key.length <= 64 ? key : null;
+}
+
+/**
+ * Keeps a trial key here and offers it to the person's other Chrome profiles —
+ * only where sync holds no key: one there is a bought key (or the first
+ * profile's trial), and is never replaced by a trial's.
+ */
+export async function keepTrialKey(key: string): Promise<void> {
+  try {
+    await chrome.storage.local.set({ [BILLING_KEYS.trialKey]: key });
+    if (!(await isSyncEnabled())) return;
+    const found = await chrome.storage.sync.get(BILLING_SYNC_KEYS.licenseKey);
+    if (found[BILLING_SYNC_KEYS.licenseKey] === undefined) await chrome.storage.sync.set({ [BILLING_SYNC_KEYS.licenseKey]: key });
+  } catch {
+    // Only the trial on other profiles depends on it.
+  }
+}
+
+export async function readTrialRecord(): Promise<TrialRecord | null> {
+  const v = await localGet<Partial<TrialRecord>>(BILLING_KEYS.backupTrial);
+  return v && typeof v.lid === 'string' && typeof v.until === 'number' && Number.isFinite(v.until) ? { lid: v.lid, until: v.until } : null;
+}
+
+/**
+ * What the license held here says about a cloud backup trial: a trial is
+ * remembered with its end (another profile's, come through sync, too), and Pro
+ * bought ends the story. Nothing held changes nothing: the end of a trial is
+ * exactly a license that stopped answering, and the record is what remains.
+ */
+export async function rememberTrial(entitlement: Entitlement | null): Promise<void> {
+  try {
+    if (!entitlement) return;
+    if (isPro(entitlement)) {
+      await chrome.storage.local.remove([BILLING_KEYS.backupTrial, BILLING_KEYS.trialKey, BILLING_KEYS.backupTrialStarting]);
+      return;
+    }
+    if (entitlement.until === null) return;
+    const held = await readTrialRecord();
+    if (held?.lid === entitlement.lid && held.until === entitlement.until) return;
+    await chrome.storage.local.set({ [BILLING_KEYS.backupTrial]: { lid: entitlement.lid, until: entitlement.until } satisfies TrialRecord });
+  } catch {
+    // Only the words around the trial's end depend on it.
+  }
+}
+
+/**
+ * Whether a license is Pro — not the free trial of cloud backup, which grants
+ * that backup alone (billing/backup-trial.ts). Everything that asks "does this
+ * person have Pro" — the paywall, Pro in Settings, "nothing to sell here" —
+ * asks this; what asks only about cloud backup reads `features`.
+ */
+export function isPro(entitlement: Entitlement | null | undefined): boolean {
+  return !!entitlement && entitlement.kind !== 'trial';
 }
 
 /** The license this install holds, if a trusted token says so and it has not expired. */
@@ -637,8 +770,18 @@ export async function reassertSyncedFacts(): Promise<void> {
       if (synced === undefined) await chrome.storage.sync.set({ [BILLING_SYNC_KEYS.cloudBackupCode]: code });
     }
     const key = await localGet<string>(BILLING_KEYS.licenseKey);
-    if (typeof key !== 'string' || !(await readEntitlement(install.id))) return;
+    const held = await readEntitlement(install.id);
     const found = await chrome.storage.sync.get(BILLING_SYNC_KEYS.licenseKey);
+    // A cloud backup trial's key only where sync holds none (keepTrialKey).
+    if (held?.kind === 'trial') {
+      const trialKey = await readTrialKey();
+      if (trialKey && found[BILLING_SYNC_KEYS.licenseKey] === undefined) await chrome.storage.sync.set({ [BILLING_SYNC_KEYS.licenseKey]: trialKey });
+      return;
+    }
+    // Only the key of the license held: a key left from before (another
+    // license since) must not go back over the one in sync.
+    if (typeof key !== 'string' || !held) return;
+    if (held.key_hint && licenseKeyHint(key) !== held.key_hint) return;
     if (found[BILLING_SYNC_KEYS.licenseKey] !== key) await chrome.storage.sync.set({ [BILLING_SYNC_KEYS.licenseKey]: key });
   } catch {
     // A convenience for other profiles; nothing here depends on it.

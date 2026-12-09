@@ -243,13 +243,16 @@ test('an import goes in whole, past the limit; the next account added by hand me
 
     // Three links with one free slot left: all three go in, no paywall.
     await page.getByRole('button', { name: 'Settings' }).click();
+    // Settings is in tabs since 1.16.4: import lives under Backup.
+    await page.getByRole('tab', { name: 'Backup' }).click();
     await page.getByRole('button', { name: 'Paste links' }).click();
     const links = ['alpha', 'beta', 'gamma'].map((n) => `otpauth://totp/Stack:${n}@example.co.uk?secret=${newSecret()}&issuer=Stack`).join('\n');
     await page.getByPlaceholder('otpauth://totp/…').fill(links);
     await page.getByRole('button', { name: 'Import', exact: true }).last().click();
     await expect(page.getByText(/3 accounts? (imported|added)/i).first()).toBeVisible();
     await expect(page.getByRole('dialog', { name: /Pro/ })).toHaveCount(0);
-    // Settings names the plan, never "4 of 2".
+    // Settings names the plan, never "4 of 2" (on the General tab).
+    await page.getByRole('tab', { name: 'General' }).click();
     await expect(page.getByText('Free plan', { exact: true })).toBeVisible();
     await expect(page.getByText(/\bof 2\b/)).toHaveCount(0);
 
