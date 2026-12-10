@@ -6,7 +6,7 @@ import { describeAge, resultMessage, startOfLine } from '@/components/RestoreBac
 import { createT, type Language } from '@/utils/i18n';
 import { useCloudSyncStatus } from '@/components/CloudSyncIndicator';
 import { useTrialView } from '@/components/BackupTrialBits';
-import { withDate } from '@/billing/backup-trial';
+import { offerTrialOnTurnOn, trialOfferable, withDate } from '@/billing/backup-trial';
 import { confirmDialog, toast } from '@/utils/ui-feedback';
 import { VaultLockedError } from '@/utils/vault';
 import { activateLicenseKey } from '@/billing/actions';
@@ -201,6 +201,23 @@ export function CloudBackupSettings({ language, onRestored }: CloudBackupSetting
   }, []);
 
   const involved = !!local && isInvolved(local);
+  // The free trial, where this install can have one: "Turn on" opens its
+  // screen rather than the price (offerTrialOnTurnOn), and the row's words
+  // do not say "with Pro".
+  const [trialHere, setTrialHere] = useState(false);
+  useEffect(() => {
+    if (!local || involved) {
+      setTrialHere(false);
+      return;
+    }
+    let live = true;
+    void trialOfferable().then(yes => {
+      if (live) setTrialHere(yes);
+    });
+    return () => {
+      live = false;
+    };
+  }, [local, involved]);
   const codeKid = local?.code.kind === 'ready' ? local.code.kid : null;
   const lid = local?.entitlement?.lid ?? null;
   useEffect(() => {
@@ -375,21 +392,23 @@ export function CloudBackupSettings({ language, onRestored }: CloudBackupSetting
     // "Turn on" only where it can lead somewhere (offersCloudBackup). Restoring
     // with the license key is always here — getting old copies back never
     // depends on what can be bought today.
-    const offer = offersCloudBackup(local);
+    const offer = offersCloudBackup(local) || trialHere;
     return (
       <SettingRow
         label={t('cloud.title')}
-        hint={offer ? t('cloud.teaser') : undefined}
+        hint={trialHere ? t('cloud.hintOff') : offer ? t('cloud.teaser') : undefined}
         control={
           offer ? (
             <button
               type="button"
               onClick={() =>
-                void openPaywall({ trigger: 'backup' }).then(result => {
+                void (async () => {
+                  if ((await offerTrialOnTurnOn('settings')) !== null) return;
+                  const result = await openPaywall({ trigger: 'backup' });
                   // A key typed in, or a purchase in a Checkout tab while this
                   // panel stays open: once Pro is in, the setup opens by itself.
                   if (result === 'activated' || result === 'checkout') wishCloudBackupSetup();
-                })
+                })()
               }
               aria-label={t('cloud.setup.finish')}
               className={settingsButton.secondary}

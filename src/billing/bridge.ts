@@ -148,9 +148,12 @@ export function getStoreRestore(): StoreRestore | null {
  * - `later`: "Not now", the cross, Escape.
  */
 export type BackupOfferResult = 'on' | 'later';
+/** What opened it: the screen after an add, or a "Turn on" pressed in Settings, on the banner, in the bell. */
+export type BackupOfferFrom = 'add' | 'settings' | 'banner' | 'bell';
 
 export interface BackupOfferRequest {
   id: number;
+  from: BackupOfferFrom;
   resolve: (result: BackupOfferResult) => void;
 }
 
@@ -182,12 +185,13 @@ export function subscribeBackupOffer(listener: (request: BackupOfferRequest | nu
  * Shows the free trial of cloud backup on the whole screen (billing/backup-trial.ts
  * decides when; <BackupOfferHost/> draws it); resolves when it closes.
  */
-export function openBackupOffer(): Promise<BackupOfferResult> {
+export function openBackupOffer(from: BackupOfferFrom = 'add'): Promise<BackupOfferResult> {
   offer?.resolve('later');
   return new Promise(resolve => {
     const id = nextOfferId++;
     offer = {
       id,
+      from,
       resolve: result => {
         if (offer?.id === id) {
           offer = null;

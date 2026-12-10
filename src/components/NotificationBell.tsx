@@ -4,6 +4,7 @@ import { useHostVault } from '@/utils/host-vault';
 import { createT, type Language } from '@/utils/i18n';
 import { useEscapeLayer } from '@/hooks/useLayer';
 import { dismissNotice, markNoticesRead, NOTICE_KEYS, noticesToShow, readDismissedNotices, readReadNotices, unreadNotices } from '@/billing/notices';
+import { offerTrialOnTurnOn } from '@/billing/backup-trial';
 import { openPaywall } from '@/billing/bridge';
 import { track } from '@/billing/events';
 import { readInstall, readPolicy } from '@/billing/state';
@@ -132,6 +133,7 @@ export function NotificationBell({ language, offersVault, onVault }: { language:
       return;
     }
     if (notice.action === 'backup') {
+      if ((await offerTrialOnTurnOn('bell')) !== null) return;
       void openPaywall({ trigger: 'backup_banner', banner: notice.id }).then(result => {
         if (result === 'activated' || result === 'checkout') wishCloudBackupSetup();
       });

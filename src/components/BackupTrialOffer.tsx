@@ -89,7 +89,7 @@ export default function BackupTrialOffer({ language, request }: { language: Lang
         return;
       }
       viewed.current = true;
-      void track('backup_offer_view', { accounts: list.length }).then(() => syncFromWorker());
+      void track('backup_offer_view', { accounts: list.length, from: request.from }).then(() => syncFromWorker());
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -107,6 +107,7 @@ export default function BackupTrialOffer({ language, request }: { language: Lang
       return;
     }
     void track('backup_offer_close', {
+      from: request.from,
       result: how,
       secs: Math.round((Date.now() - openedAt.current) / 1000),
     }).finally(() => {
@@ -127,7 +128,7 @@ export default function BackupTrialOffer({ language, request }: { language: Lang
     setStage({ at: 'busy' });
     try {
       const { until } = await startBackupTrial();
-      void track('backup_trial_on', { accounts: accounts.length });
+      void track('backup_trial_on', { accounts: accounts.length, from: request.from });
       setStage({ at: 'done', until });
     } catch (error) {
       console.warn('cloud backup trial: could not turn it on', error);

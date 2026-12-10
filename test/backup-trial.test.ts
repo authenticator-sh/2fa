@@ -255,6 +255,29 @@ export async function run(): Promise<void> {
       void install;
     }
 
+    scenario('"Turn on" pressed where a trial can be had: its free screen, not the price; counted, not spaced');
+    {
+      await setUp();
+      const opened: string[] = [];
+      const stop = bridge.subscribeBackupOffer(request => {
+        if (!request) return;
+        opened.push(request.from);
+        request.resolve('later');
+      });
+      const t0 = Date.now();
+      check('offerable', await trial.trialOfferable(t0));
+      check('Settings: the free screen opens', (await trial.offerTrialOnTurnOn('settings', t0)) === 'later' && opened[0] === 'settings');
+      check('pressed again the same day: shown again — the person asked', (await trial.offerTrialOnTurnOn('banner', t0 + 1000)) === 'later' && opened[1] === 'banner');
+      check('but counted: the after-an-add screen keeps its distance', !(await trial.offerDue(t0 + DAY)));
+      stop();
+
+      await setUp(0);
+      check('no trial in the policy: null, the caller opens the paywall', (await trial.offerTrialOnTurnOn('settings')) === null);
+      const pro = await setUp();
+      await chrome.storage.local.set({ billingEntitlement: await entitlement(pro.install.id, 'life', null, ['unlimited_accounts', 'cloud_backup']) });
+      check('Pro: null', (await trial.offerTrialOnTurnOn('bell')) === null);
+    }
+
     scenario('One button: a trial license, cloud backup on, the first copy up, the limit unchanged');
     {
       const { install, server, until } = await setUp();

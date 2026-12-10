@@ -151,6 +151,37 @@ test('a US install (no trial arm) is never offered it', async () => {
   }
 });
 
+test('"Turn on" in Settings opens the free trial where there is one, and the price where there is none', async () => {
+  const ca = await install('CA');
+  const us = await install('US');
+  try {
+    for (const { page } of [ca, us]) {
+      await addAccount(page, 'first@example.com');
+      await page.getByRole('button', { name: 'Settings' }).click();
+      await page.getByRole('tab', { name: 'Backup' }).click();
+    }
+    // Canada: the trial's arm. Its row does not say "With Pro", and its button opens the free screen.
+    await expect(ca.page.getByText('With Pro, an encrypted copy')).toHaveCount(0);
+    await ca.page.getByRole('button', { name: 'Turn on cloud backup' }).click();
+    const offer = ca.page.getByRole('dialog', { name: 'Keep your codes safe in the cloud' });
+    await expect(offer).toBeVisible();
+    if (SHOTS) {
+      await ca.page.waitForTimeout(600);
+      await ca.page.screenshot({ path: `${SHOTS}/trial-from-settings.png` });
+    }
+    await offer.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await expect(ca.page.getByRole('dialog', { name: /your codes are in the cloud/ })).toBeVisible({ timeout: 20_000 });
+    // The US: no trial, so the paywall, as before.
+    await expect(us.page.getByText('With Pro, an encrypted copy')).toBeVisible();
+    await us.page.getByRole('button', { name: 'Turn on cloud backup' }).click();
+    await expect(us.page.getByRole('dialog', { name: 'Keep your codes safe in the cloud' })).toHaveCount(0);
+    await expect(us.page.getByRole('dialog')).toBeVisible();
+  } finally {
+    await ca.close();
+    await us.close();
+  }
+});
+
 /** The popup's clock moved ahead: its own warning about the device clock goes, for the screenshots. */
 async function hideClockWarning(page: Page) {
   const dismiss = page.getByRole('button', { name: 'Dismiss' });

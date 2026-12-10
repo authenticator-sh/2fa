@@ -33,7 +33,7 @@
 import { getAccounts } from '@/utils/storage';
 import type { Account } from '@/types';
 import { BillingApiError, post } from './api';
-import { isBackupOfferOpen, isPaywallOpen, openBackupOffer, openPaywall } from './bridge';
+import { isBackupOfferOpen, isPaywallOpen, openBackupOffer, openPaywall, type BackupOfferFrom, type BackupOfferResult } from './bridge';
 import { enableCloudBackup, pendingBackupCode, readCode, readUploadState } from './cloud-backup';
 import { verifyToken } from './jws';
 import {
@@ -170,12 +170,11 @@ export async function trialPhase(now = Date.now()): Promise<TrialPhase> {
 }
 
 /**
- * Whether to offer the trial now — after an account was added. The server
- * offers it only to an install that never held a license (and here: none held
- * now, no code, no trial had, no purchase on its way), in a policy with the
- * words; this side spaces and counts the asking.
+ * Whether the trial can be offered here at all. The server offers it only to
+ * an install that never held a license (and here: none held now, no code, no
+ * trial had, no purchase on its way), in a policy with the words.
  */
-export async function offerDue(now = Date.now()): Promise<boolean> {
+export async function trialOfferable(now = Date.now()): Promise<boolean> {
   try {
     const install = await readInstall();
     if (!install) return false;
@@ -189,11 +188,38 @@ export async function offerDue(now = Date.now()): Promise<boolean> {
     // own trial: this one takes it (sync.ts), and is offered nothing over it.
     // A reinstall finds its old trial's key there too.
     if (await readSyncedLicenseKey()) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether to offer the trial now, unasked — after an account was added: offerable, spaced and counted. */
+export async function offerDue(now = Date.now()): Promise<boolean> {
+  try {
+    if (!(await trialOfferable(now))) return false;
     const shown = await readShown();
     return shown.offers < MAX_OFFERS && spaced(shown.offerAt, now);
   } catch {
     return false;
   }
+}
+
+/**
+ * Cloud backup's "Turn on" — in Settings, on the banner, in the bell — where
+ * the trial can be offered: its free screen rather than the paid one. The
+ * person asked, so it is neither spaced nor counted out; it is counted, so the
+ * after-an-add screen keeps its distance. Null where there is no trial to
+ * offer: the caller opens the paywall as before.
+ *
+ * Owner, 2026-12-10: in the first day of the experiment, people in the trial
+ * arm who pressed "Turn on" got the price, and two of them turned the trial on
+ * hours later when the after-an-add screen came.
+ */
+export async function offerTrialOnTurnOn(from: BackupOfferFrom, now = Date.now()): Promise<BackupOfferResult | null> {
+  if (isBackupOfferOpen() || !(await trialOfferable(now))) return null;
+  await markOfferShown(now);
+  return openBackupOffer(from);
 }
 
 export async function markOfferShown(now = Date.now()): Promise<void> {
@@ -416,7 +442,7 @@ export async function onOpenAfterTrial(busy: () => boolean, now = Date.now()): P
     if (!free()) return;
     await clearAddAsk();
     await markOfferShown(now);
-    await openBackupOffer();
+    await openBackupOffer('add');
     return;
   }
   if (await lapsedDue('added', now)) {

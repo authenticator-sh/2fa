@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowUpRight, ChevronRight, Cloud, Lock, Smartphone, Sparkles, X } from 'lucide-react';
 import { createT, type Language } from '@/utils/i18n';
 import { DISMISSED_KEY, dismissBanner, pickBanner, readDismissedBanners } from '@/billing/banner';
+import { offerTrialOnTurnOn } from '@/billing/backup-trial';
 import { openPaywall } from '@/billing/bridge';
 import { CLOUD_BACKUP_CODE_KEY } from '@/billing/cloud-backup';
 import { track } from '@/billing/events';
@@ -252,6 +253,8 @@ export function ServerBanner({
       return;
     }
     if (shown.action === 'backup') {
+      // The free trial's screen where there is one to offer (offerTrialOnTurnOn), the paywall otherwise.
+      if ((await offerTrialOnTurnOn('banner')) !== null) return;
       void openPaywall({ trigger: 'backup_banner', banner: shown.id }).then(result => {
         if (result === 'activated' || result === 'checkout') wishCloudBackupSetup();
       });
