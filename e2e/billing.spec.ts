@@ -11,7 +11,7 @@
 // the proof that no server means no limit.
 
 import { readFileSync } from 'node:fs';
-import { PAYWALL_TEXTS } from '../../server/src/lib/policy/paywall-texts';
+import { PAYWALL_TEXTS as LOCAL_PAYWALL_TEXTS } from './paywall-texts';
 import { webcrypto } from 'node:crypto';
 import type { BrowserContext, Page, Route, Worker } from '@playwright/test';
 import { addAccountByHand, cards, closeCodeTip, deleteByHand, expect, openPage, openSettings, otherSecret, settingsTab, test } from './fixtures';
@@ -1229,7 +1229,14 @@ test('SHOTS: the header with the orange cloud', async ({ context, extensionId })
   await page.screenshot({ path: `${process.env.SHOTS}/paywall-backup-two-plans.png` });
 });
 
-/** The server's words for one language, as policy/paywall.ts lays them out (SHOTS only). */
+/**
+ * The paywall's words: English and Russian from e2e/paywall-texts.ts; the
+ * screenshot run below can swap in every language (SHOTS_PAYWALL_TEXTS, never
+ * in CI); without it, the languages not here are skipped.
+ */
+let PAYWALL_TEXTS: Record<string, Record<string, string>> = LOCAL_PAYWALL_TEXTS;
+
+/** The server's words for one language, as the server lays them out. */
 function paywallContentIn(lang: string) {
   const w = PAYWALL_TEXTS[lang]!;
   const point = (icon: string, key: 'unlimited' | 'private' | 'backup' | 'auto' | 'restore') => ({ icon, title: w[`point.${key}.title`], text: w[`point.${key}`] });
@@ -1300,6 +1307,8 @@ test('the paywall opened right after the language changed speaks the new languag
 
 test('SHOTS: the paywalls', async ({ context, extensionId }) => {
   test.skip(!process.env.SHOTS, 'screenshots only');
+  // Every language's words: SHOTS_PAYWALL_TEXTS names a module exporting PAYWALL_TEXTS.
+  if (process.env.SHOTS_PAYWALL_TEXTS) PAYWALL_TEXTS = (await import(process.env.SHOTS_PAYWALL_TEXTS)).PAYWALL_TEXTS;
   const state: MockState = { freeLimit: 1, licensed: new Set(), syncs: [], backupIcon: true, withMonth: true, content: paywallContentIn('en'), social: 'Trusted by 250,000+ users' };
   await mockBilling(context, state);
   const page = await openPage(context, extensionId, 'popup.html');
@@ -1338,6 +1347,7 @@ test('SHOTS: the paywalls', async ({ context, extensionId }) => {
 
   // The backup's paywall from the header cloud, in languages with long words.
   for (const [lang, social] of [['ru', 'Нам доверяют 250 000+ человек'], ['de', 'Über 250.000 Menschen vertrauen uns'], ['ja', '250,000人以上に信頼されています'], ['fr', 'Plus de 250 000 personnes nous font confiance'], ['it', 'Oltre 250.000 persone si fidano di noi'], ['pl', 'Zaufało nam ponad 250 000 osób'], ['es', 'Más de 250.000 personas confían en nosotros'], ['id', 'Dipercaya oleh 250.000+ orang']] as const) {
+    if (!PAYWALL_TEXTS[lang]) continue;
     state.content = paywallContentIn(lang);
     state.social = social;
     await page.evaluate(l => chrome.storage.local.set({ language: l }), lang);
