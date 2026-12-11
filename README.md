@@ -16,6 +16,8 @@
 [How it works](https://authenticator.sh/how-it-works) ·
 [Security](https://authenticator.sh/security) ·
 [Privacy](https://authenticator.sh/privacy) ·
+[Cloud backup](https://www.authenticator.sh/cloud-backup) ·
+[Mac and iPhone](https://www.authenticator.sh/download) ·
 [FAQ](https://authenticator.sh/faq)
 
 <img src=".github/assets/hero.png" alt="A browser on a sign-in page that asks for a 6-digit code, with the extension's popup open beside it: a searchable list of accounts, each with its current code and the seconds left on it, and the code for this site already in the page" width="820">
@@ -24,15 +26,36 @@
 
 A privacy-focused TOTP authenticator for Chrome. Your secrets, account names and codes never leave your device: accounts are stored by the browser, and optionally synced through your own Google account — see [Where your data lives](#where-your-data-lives). The extension does check in with our server once a day with an anonymous install id and a handful of numbers, for the free plan and Pro — see [What is sent to our server](#what-is-sent-to-our-server).
 
+The same authenticator is also an app for Mac, iPhone and iPad in the App
+Store — see [authenticator.sh/download](https://www.authenticator.sh/download).
+This repository is the Chrome extension.
+
 ## Features
 
-- TOTP code generation (SHA-1, SHA-256, SHA-512; 6 to 10 digits, 7 included — it is issued in the wild). Counter-based HOTP is deliberately refused rather than stored as TOTP, which would look healthy and never once be valid.
-- QR code import from image upload, the visible tab, or a camera
+- TOTP code generation (SHA-1, SHA-256, SHA-512; 6 to 10 digits, 7 included — it is issued in the wild), and **Steam Guard** codes, including import of a Steam `.maFile`. Counter-based HOTP is deliberately refused rather than stored as TOTP, which would look healthy and never once be valid.
+- **Adding an account** — the **+** button opens a menu: scan a QR code (from
+  the visible tab, an image file or a camera), enter a setup key by hand,
+  import a file, or paste a whole list of `otpauth://` links at once
+- **Moving in from another authenticator** — Google Authenticator's export
+  QR codes, and export files from 2FAS, Aegis, Proton Authenticator,
+  Bitwarden, FreeOTP / FreeOTP+, andOTP, Raivo and Authy dumps; encrypted
+  Aegis, 2FAS and FreeOTP backups open with the file's own password. A bad
+  entry is counted and reported, never stored as an account that looks fine
+  and gives wrong codes
+- **Add to phone** — show accounts as a series of QR codes in Google
+  Authenticator's own export format, which our iPhone app, Google
+  Authenticator and nearly every other authenticator can scan. Nothing is
+  sent anywhere: the phone reads them off the screen
 - Right-click a code field on any site to insert the code for it, or anywhere else on the page to copy it, without opening the popup (see [Inserting a code into a page](#inserting-a-code-into-a-page))
 - **Websites for an account** — tie an account to the sites it is for (Edit
   Account → Websites, or right-click it → Use on this site). There it is
   pinned first and filled without asking; each subdomain can have an account
   of its own (see [Which account a site gets](#which-account-a-site-gets))
+- **Look-alike site warning** — before a code is copied or filled into a page
+  whose address imitates a name the account already carries (`gіthub` with a
+  Cyrillic `і`, `githuh`, `github-login`…), the extension stops and asks. Real-time
+  phishing relays a code while it still works; a code cannot tell where it is
+  typed, but the extension knows the page's address
 - **Optional password protection** — AES-256-GCM encryption of every account
   record and backup, with a recovery code so a forgotten password is not a
   dead end (see [Password protection](#password-protection))
@@ -57,7 +80,13 @@ A privacy-focused TOTP authenticator for Chrome. Your secrets, account names and
   the keyboard, Enter in the search box copies the first match and the arrow
   keys walk the list
 - **Password-protected backup files** on export
-- Automatic local backups in IndexedDB with rotation (7 latest)
+- **Cloud backup and sync (Pro)** — an end-to-end encrypted copy of your
+  accounts on our server, opened only by a recovery code we never receive,
+  which also keeps your browsers in step; off until you turn it on, and some
+  new installations are offered it free for a while (see
+  [Cloud backup](#cloud-backup-pro-off-until-you-turn-it-on))
+- Automatic local backups in IndexedDB — the last 7 daily snapshots, plus one
+  a week for about two months
 - Export and import for cross-device migration, including
   [Credential Exchange Format](#credential-exchange-format) — the FIDO Alliance
   interchange format other password managers and authenticators can read
@@ -164,7 +193,8 @@ Design notes:
   directly. A random master key encrypts the records; PBKDF2 output only wraps
   that master key. Changing the password rewrites 32 bytes rather than
   re-encrypting every record — the bulk rewrite is where data gets lost.
-- **Recovery code.** A 160-bit code independently wraps the same master key, so
+- **Recovery code.** A 20-character code (about 101 bits from the browser's
+  random generator) independently wraps the same master key, so
   a forgotten password is recoverable. It is shown once, must be typed back to
   confirm, and is rotated after each use. A reset writes nothing until the
   replacement code has been typed back, so until then the old password and the
@@ -397,14 +427,16 @@ src/
 ├── background/
 │   ├── service-worker.ts    # MV3 service worker: install/uninstall URLs, menu, shortcut
 │   ├── quick-fill.ts        # Right-click flow: pick account, generate, inject
-│   └── quick-fill-page.ts   # The only code that ever runs in a page (injected on demand)
+│   ├── quick-fill-page.ts   # The only code that ever runs in a page (injected on demand)
+│   └── site-open.ts         # The three messages authenticator.sh may send (externally_connectable)
 ├── popup/
 │   ├── App.tsx              # Main UI
 │   └── index.tsx
 ├── scan/
 │   └── App.tsx              # Camera QR scanner (own tab — see the file header)
 ├── passkey/
-│   └── App.tsx              # Passkey ceremony (own tab — the popup dies on focus loss)
+│   └── App.tsx              # Passkey ceremony (own window — the popup dies on focus loss)
+├── billing/                 # Free limit, Pro, daily check-in, cloud backup and its trial
 ├── components/              # React components
 ├── hooks/
 │   ├── useAccounts.ts       # Account state + auto-backup
@@ -417,7 +449,12 @@ src/
 │   ├── storage.ts           # Local-primary storage, encryption layer, retry
 │   ├── backup-file.ts       # Plain and password-protected export formats
 │   ├── cxf.ts               # Credential Exchange Format read/write
-│   ├── auto-backup.ts       # IndexedDB backup rotation (7 latest)
+│   ├── auto-backup.ts       # IndexedDB snapshots (7 daily + weekly, ~2 months)
+│   ├── import-formats.ts    # Other authenticators' backup files
+│   ├── cloud-merge.ts       # Folding other browsers' cloud copies in
+│   ├── share.ts             # Sharing codes by link
+│   ├── transfer-qr.ts       # Add to phone (Google Authenticator export QR)
+│   ├── lookalike.ts         # Look-alike site warning
 │   ├── vault-prompt.ts      # When to offer password protection
 │   ├── time-sync.ts         # Optional clock-drift check
 │   ├── totp.ts              # TOTP via OTPAuth
@@ -444,7 +481,10 @@ The extension never sends your secrets, account names, issuers, codes or the sit
 | `https://chromewebstore.google.com/.../reviews` | User takes the rating prompt | Opens the Web Store review form |
 | `https://www.authenticator.sh/support`      | User clicks "Help & support"  | Opens the support page         |
 | `https://www.authenticator.sh/faq` (or `/<lang>/faq`) | User clicks the help icon, or "How do I fix this?" on the clock warning | Opens the answers, in the popup's language |
-| `https://chromewebstore.google.com/detail/password-manager/...` | User clicks the cross-promo banner | Opens our other extension's listing |
+| A banner's link — `authenticator.sh`, `chromewebstore.google.com` or `microsoftedge.microsoft.com` only (`src/billing/banner.ts`) | User clicks a banner our server set | Opens that page in a new tab |
+| `https://www.authenticator.sh/cloud-backup` (or `/<lang>/cloud-backup`) | User clicks "How cloud backup works" | How cloud backup works, in the popup's language |
+| `https://www.authenticator.sh/whats-new/<version>` (or `/<lang>/…`) | User clicks "Learn more" in the What's new window after an update | That version's release notes |
+| `https://www.authenticator.sh/privacy`, `/terms`, `/refund-policy` | User clicks one of them under the Pro offer | Opens the page |
 | `https://time.akamai.com/?iso`              | Popup open (optional, cached) | Clock drift detection for TOTP |
 | `https://time.now/developer/api/timezone/Etc/UTC` | Popup open (optional, cached) | Clock drift detection for TOTP ([World Time API by Time.Now](https://time.now); took timeapi.io's place in 1.16.4) |
 | `https://cloudflare.com/cdn-cgi/trace`      | Popup open (optional, cached) | Clock drift detection for TOTP |
@@ -587,7 +627,7 @@ list):
 | `pid`, `lid` | Which policy and license this installation currently holds |
 | `has_key`, `key_hint` | Whether this installation holds a license key, and the last four characters of it. The installation Pro was bought on is sent its key in the response (`key`) until those four characters match it — so a key bought later replaces an older one; one where a key was typed in already has it and is never sent one |
 | `opens` | How many times the extension was opened on each day since the last check-in (at most the last 14 days) — a count per day, nothing about what was looked at |
-| `events` | Up to 50 queued events from a closed list (`src/billing/events.ts`). Billing: the limit was reached, the paywall was shown or closed, a plan was chosen, a checkout or a key was tried, a banner or a notification behind the bell our server set was shown, clicked or closed (its id, action and place), the bell was opened (how many notifications it held and how many were new). The way to a first account: first open, whether the welcome page asked the extension to open and it did, the "add your first account" screen shown, how the first look at it ended (a way picked, Settings, an account added, left or closed) and after how many seconds, and the way picked on it, each add screen reached, each error shown or add left (as a kind — `error_no_qr`, `camera_denied` — never what was scanned or typed), accounts added and by which way, the first code copied or filled in. Sharing codes by link: the window opened, a link made (minutes, password or not, label kind) or refused (as a kind), the link copied. Look-alike sites: a warning shown (copy or fill, the kind of imitation, judged against a tied site or the issuer) and the answer to it, and once a day how many codes went to a page the account was used on, another, or an unknown one. Passkey unlock: a passkey linked, or a ceremony that ended without a key (register or unlock, the reason as a kind). Never an account's name, issuer, secret or site, a page's address, or a passkey |
+| `events` | Up to 50 queued events from a closed list (`src/billing/events.ts`). Billing: the limit was reached, an import the limit cut short (how many were offered and how many fit), the paywall was shown or closed, a plan was chosen, a checkout or a key was tried, a purchase restored, Settings → Pro opened, a banner or a notification behind the bell our server set was shown, clicked or closed (its id, action and place), the bell was opened (how many notifications it held and how many were new). The way to a first account: first open, whether the welcome page asked the extension to open and it did, the "add your first account" screen shown, how the first look at it ended (a way picked, Settings, an account added, left or closed) and after how many seconds, and the way picked on it, each add screen reached, each error shown or add left (as a kind — `error_no_qr`, `camera_denied` — never what was scanned or typed), accounts added and by which way, the first code copied or filled in. Sharing codes by link: the window opened, a link made (minutes, password or not, label kind) or refused (as a kind), the link copied. Look-alike sites: a warning shown (copy or fill, the kind of imitation, judged against a tied site or the issuer) and the answer to it, and once a day how many codes went to a page the account was used on, another, or an unknown one. Passkey unlock: a passkey linked, or a ceremony that ended without a key (register or unlock, the reason as a kind). Cloud backup's free trial: the offer shown (with how many accounts) and how it was left (on, later, away) and after how many seconds, the trial turned on with its first copy up or what stopped it (as a code), and the line about its last days shown or closed. Never an account's name, issuer, secret or site, a page's address, or a passkey |
 
 The server sees the request's country (from its edge, the IP address is not
 stored). If you buy Pro, Stripe gives us your email address, to send and
@@ -643,6 +683,7 @@ Bug reports and pull requests are welcome. Please read [CONTRIBUTING.md](.github
 - Vite (build)
 - [OTPAuth](https://github.com/hectorm/otpauth) (TOTP/HOTP)
 - [jsQR](https://github.com/cozmo/jsQR) (QR decoding, lazy-loaded)
+- [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (QR codes for an account, Add to phone and shared links)
 - Lucide React (icons)
 
 ## License
