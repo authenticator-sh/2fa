@@ -135,8 +135,8 @@ export function ContextMenu({ x, y, items, above = false, onClose }: ContextMenu
             onClick={item.onSelect}
             className={`w-full px-3 py-2 text-start text-sm flex items-center gap-2 transition-colors focus:outline-none ${
               item.danger
-                ? 'text-red-600 dark:text-red-400 hover:bg-red-50 focus:bg-red-50 dark:hover:bg-red-900/20 dark:focus:bg-red-900/20'
-                : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 focus:bg-gray-100 dark:hover:bg-dark-700 dark:focus:bg-dark-700'
+                ? 'text-red-600 dark:text-red-400 hover:bg-red-50 focus-visible:bg-red-50 dark:hover:bg-red-900/20 dark:focus-visible:bg-red-900/20'
+                : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 focus-visible:bg-gray-100 dark:hover:bg-dark-700 dark:focus-visible:bg-dark-700'
             }`}
           >
             {anyChecked && (

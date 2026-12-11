@@ -23,7 +23,8 @@ export type PaywallIcon = 'infinity' | 'lock' | 'cloud' | 'refresh' | 'laptop';
 export interface PaywallPart {
   title: string;
   body: string;
-  points: { icon: PaywallIcon; text: string }[];
+  /** title: a short heading drawn bold over the line; absent in words an admin wrote (then the line alone). */
+  points: { icon: PaywallIcon; text: string; title?: string }[];
 }
 
 export interface PaywallContent {
@@ -91,7 +92,8 @@ export interface Policy {
     content: PaywallContent | null;
   };
   prices: Record<string, DisplayPrice>;
-  ui: { pro_in_settings: boolean; import_partial: boolean; import_free: boolean };
+  /** backup_icon: the orange cloud in the header while cloud backup is off (components/CloudSyncIndicator.tsx). */
+  ui: { pro_in_settings: boolean; import_partial: boolean; import_free: boolean; backup_icon: boolean };
   /** The banners the server sets (billing/banner.ts), at most one per place; empty = none. */
   banners: Banner[];
   /** The notifications behind the bell (billing/notices.ts), newest first; empty = none, and no bell. */

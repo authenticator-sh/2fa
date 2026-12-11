@@ -65,7 +65,7 @@ test('a tier-1 install meets the limit on Add, sees its variant’s prices, pays
 
   const { dialog, paywall } = await addOverLimit(page, 'three@example.com');
   await expect(paywall.getByRole('radio', { name: /Yearly/ })).toContainText(`$${(p.year / 100).toFixed(2)} / year`);
-  await expect(paywall.getByRole('radio', { name: /Lifetime/ })).toContainText(`$${(p.life / 100).toFixed(2)}, once`);
+  await expect(paywall.getByRole('radio', { name: /Lifetime/ })).toContainText(`$${(p.life / 100).toFixed(2)}`);
   await expect(paywall.getByRole('radio', { name: /Monthly/ })).toContainText(`$${(p.month / 100).toFixed(2)} / month`);
   expect(await cards(page).count()).toBe(2);
 
@@ -151,6 +151,7 @@ test('the key works in another browser — in Germany, where the prices were exa
     // does not come in a second time once Pro is on.)
     await page.reload();
     ({ paywall } = await addOverLimit(page, 'drei@example.com', drei));
+    await paywall.getByRole('button', { name: 'Restore a purchase' }).click();
     await paywall.getByRole('button', { name: 'I have a license key' }).click();
     await paywall.getByRole('textbox', { name: 'I have a license key' }).fill(shared.key!);
     await paywall.getByRole('button', { name: 'Activate' }).click();

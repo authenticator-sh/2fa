@@ -11,9 +11,10 @@
 // the proof that no server means no limit.
 
 import { readFileSync } from 'node:fs';
+import { PAYWALL_TEXTS } from '../../server/src/lib/policy/paywall-texts';
 import { webcrypto } from 'node:crypto';
 import type { BrowserContext, Page, Route, Worker } from '@playwright/test';
-import { addAccountByHand, cards, deleteByHand, expect, openPage, openSettings, otherSecret, settingsTab, test } from './fixtures';
+import { addAccountByHand, cards, closeCodeTip, deleteByHand, expect, openPage, openSettings, otherSecret, settingsTab, test } from './fixtures';
 
 const API = 'http://127.0.0.1:3199';
 /** A banner over the accounts takes no click in its first second (ServerBanner's CLICK_GUARD_MS). */
@@ -44,18 +45,18 @@ const PAYWALL_CONTENT_EN = {
     title: 'Protect every account you sign in to',
     body: 'Work, email, banking, games — keep every 2FA code in one place, on all your browsers.',
     points: [
-      { icon: 'infinity', text: 'As many accounts as you need' },
-      { icon: 'lock', text: "We can't see your keys" },
-      { icon: 'cloud', text: 'Encrypted backup in the cloud' },
+      { icon: 'infinity', title: 'Unlimited accounts', text: 'As many accounts as you need' },
+      { icon: 'lock', title: 'Encrypted & private', text: "We can't see your keys" },
+      { icon: 'cloud', title: 'Cloud backup', text: 'Encrypted backup in the cloud' },
     ],
   },
   backup: {
-    title: 'Keep your codes, even if you lose this computer',
-    body: 'Pro keeps an encrypted copy of your accounts in the cloud, updated whenever they change. Only you can open it: the key is never sent to us.',
+    title: 'Never lose access to your accounts.',
+    body: 'Securely back up your 2FA codes and restore them anytime, anywhere.',
     points: [
-      { icon: 'refresh', text: 'Updates itself when accounts change' },
-      { icon: 'laptop', text: 'Restore it on a new computer' },
-      { icon: 'lock', text: "We can't see your keys" },
+      { icon: 'lock', title: 'Encrypted & private', text: "We can't see your keys" },
+      { icon: 'laptop', title: 'Restore anywhere', text: 'Restore it on a new computer' },
+      { icon: 'refresh', title: 'Automatic backups', text: 'Updates itself when accounts change' },
     ],
   },
   legal: 'Secure payment by Stripe · Cancel anytime',
@@ -77,6 +78,14 @@ interface MockState {
   priceMovesTo?: number;
   /** No plans in the policy: a country where no one can pay. */
   noPlans?: boolean;
+  /** The paywall's words in another language (SHOTS only). */
+  content?: Record<string, unknown>;
+  /** Answer in the language the sync names (server PAYWALL_TEXTS), as the server does. */
+  byLang?: boolean;
+  /** A monthly plan too ($2.99), as tier 1 sells. */
+  withMonth?: boolean;
+  /** The orange cloud in the header while cloud backup is off (policy ui.backup_icon). */
+  backupIcon?: boolean;
   /** Cloud backup copies the server holds, oldest first (one license for every install here). */
   backups?: Array<{ id: string; iid: string; kid: string; data: string; at: number }>;
   /** The license's current backup code, as the server keeps it (kid and auth); null = off. */
@@ -119,14 +128,15 @@ async function mockBilling(context: BrowserContext, state: MockState): Promise<v
         iat: now(),
         free_limit: state.freeLimit,
         warn_at: state.freeLimit === null ? null : Math.max(0, state.freeLimit - 1),
-        paywall: { copy: 'default', plans: state.noPlans ? [] : ['pro_year', 'pro_life'], default_plan: 'pro_year', trial_days: 0, promo_codes: false, content: { ...PAYWALL_CONTENT_EN, ...(state.social ? { social: state.social } : {}) } },
+        paywall: { copy: 'default', plans: state.noPlans ? [] : state.withMonth ? ['pro_year', 'pro_life', 'pro_month'] : ['pro_year', 'pro_life'], default_plan: 'pro_year', trial_days: 0, promo_codes: false, content: { ...(state.byLang && body.ui_lang !== 'en' ? paywallContentIn(String(body.ui_lang).split('-')[0]!) : (state.content ?? PAYWALL_CONTENT_EN)), ...(state.social ? { social: state.social } : {}) } },
         prices: state.noPlans
           ? {}
           : {
               pro_year: { kind: 'sub', interval: 'year', pass_days: null, amount: state.yearAmount ?? 1499, currency: 'usd', exp: 2, approx: !!state.approx },
               pro_life: { kind: 'life', interval: null, pass_days: null, amount: 2999, currency: 'usd', exp: 2, approx: !!state.approx },
+              ...(state.withMonth ? { pro_month: { kind: 'sub', interval: 'month', pass_days: null, amount: 299, currency: 'usd', exp: 2, approx: !!state.approx } } : {}),
             },
-        ui: { pro_in_settings: false, import_partial: true },
+        ui: { pro_in_settings: false, import_partial: true, ...(state.backupIcon ? { backup_icon: true } : {}) },
         ...(state.banner !== undefined ? { banner: state.banner } : {}),
         ...(state.notices !== undefined ? { notices: state.notices } : {}),
         exps: [],
@@ -290,6 +300,7 @@ async function eventsSeen(worker: Worker, state: MockState): Promise<string[]> {
 
 async function addOverLimit(page: Page, name: string, secret: string) {
   await page.getByRole('button', { name: 'Add Account', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Manual', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add Account' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText(/free account/)).toHaveCount(0);
@@ -325,17 +336,21 @@ test('at the limit, Add opens the paywall; a license key turns Pro on and the ty
   // A single blocked add is not counted at the person: no "holds 1, you have 1".
   await expect(paywall.getByText(/free plan holds/)).toHaveCount(0);
   // What Pro gives, as the buyer gains it. No seat count, and no trust line under the button (both gone 2026-10-08).
-  for (const benefit of ['As many accounts as you need', "We can't see your keys", 'Encrypted backup in the cloud']) await expect(paywall.getByText(benefit)).toBeVisible();
+  // Each point by its short title (the line under it is not drawn since 1.16.7).
+  for (const benefit of ['Unlimited accounts', 'Encrypted & private', 'Cloud backup']) await expect(paywall.getByText(benefit)).toBeVisible();
+  await expect(paywall.getByText('As many accounts as you need')).toHaveCount(0);
   await expect(paywall.getByText(/up to 5 browsers|never leave your browser/)).toHaveCount(0);
   await expect(paywall.getByRole('radio', { name: /Yearly/ })).toHaveAttribute('aria-checked', 'true');
   await expect(paywall.getByRole('radio', { name: /Yearly/ })).toContainText('$14.99 / year');
   // The button that pays names what it charges: in a short window it is on
   // screen while the plans are not.
-  await expect(paywall.getByRole('button', { name: /^Continue/ })).toContainText('$14.99 / year');
+  await expect(paywall.getByRole('button', { name: /^Get Pro/ })).toContainText('$14.99 / year');
 
   // The existing account is still there, untouched, behind the paywall.
   expect(await cards(page).count()).toBe(1);
 
+  // The key is one link inside Restore a purchase (1.16.7).
+  await paywall.getByRole('button', { name: 'Restore a purchase' }).click();
   await paywall.getByRole('button', { name: 'I have a license key' }).click();
   const keyField = paywall.getByRole('textbox', { name: 'I have a license key' });
   await keyField.fill('2FA-WRONG-WRONG-WRONG-WRONG');
@@ -401,7 +416,7 @@ test('in the popup Checkout closes the page; the account typed before it goes in
   const { paywall } = await addOverLimit(page, 'second@example.com', otherSecret(31));
   await closeWhenCheckoutOpens(page);
   const gone = page.waitForEvent('close');
-  await paywall.getByRole('button', { name: /^Continue/ }).click();
+  await paywall.getByRole('button', { name: /^Get Pro/ }).click();
   await gone;
   expect(state.checkouts).toEqual([{ plan: 'pro_year', trigger: 'form' }]);
 
@@ -435,7 +450,7 @@ test('a kept account waits for Pro, says so once, and can be let go', async ({ c
   const { paywall } = await addOverLimit(page, 'second@example.com', otherSecret(33));
   await closeWhenCheckoutOpens(page);
   const gone = page.waitForEvent('close');
-  await paywall.getByRole('button', { name: /^Continue/ }).click();
+  await paywall.getByRole('button', { name: /^Get Pro/ }).click();
   await gone;
 
   // Back without paying.
@@ -462,12 +477,12 @@ test('a price that changed since the paywall opened is shown, never charged in s
   await syncNow(page);
   await addAccountByHand(page, 'first@example.com', otherSecret(34));
   const { paywall } = await addOverLimit(page, 'second@example.com', otherSecret(35));
-  const continueButton = paywall.getByRole('button', { name: /^Continue/ });
+  const continueButton = paywall.getByRole('button', { name: /^Get Pro/ });
   await expect(continueButton).toContainText('$14.99 / year');
 
   state.priceMovesTo = 1999;
   await continueButton.click();
-  await expect(paywall.getByRole('alert')).toHaveText('The price has been updated. Check it and press Continue again.');
+  await expect(paywall.getByRole('alert')).toHaveText('The price has been updated. Check it and press Get Pro again.');
   // The new price, from a fresh policy, on the plan and on the button.
   await expect(paywall.getByRole('radio', { name: /Yearly/ })).toContainText('$19.99 / year');
   await expect(continueButton).toContainText('$19.99 / year');
@@ -571,6 +586,11 @@ test('cloud backup: turning it on asks for the code back, sends a copy we cannot
   await expect(dialog).toBeHidden();
   await expect(page.getByText('On · synced today')).toBeVisible();
   await expect(page.getByText(/^Today, .+ · this browser$/)).toBeVisible();
+  // Just turned on, the page that explains the copy is one link away.
+  await expect(page.getByRole('button', { name: 'How cloud backup works' })).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/settings-backup-on.png` });
+  // The header's cloud says it too, in green.
+  await expect(page.locator('button[data-sync-state="ok"] svg')).toHaveClass(/text-emerald-600/);
 
   // The server got one copy, and nothing in it it could read.
   expect(state.backups).toHaveLength(1);
@@ -600,12 +620,33 @@ test('cloud backup without Pro: every install sees "Turn on", and it opens the p
   // No limit and Pro not offered in Settings — an install from before the paywall, say.
   await expect(page.getByRole('region', { name: 'Pro' })).toHaveCount(0);
   await settingsTab(page, 'Backup');
+  // How it works is here, where a tab closing the popup loses nothing…
+  await context.route('https://www.authenticator.sh/**', route => route.fulfill({ status: 200, contentType: 'text/html', body: '<title>site</title>' }));
+  const opened = context.waitForEvent('page');
+  await page.getByRole('button', { name: 'How cloud backup works' }).click();
+  const site = await opened;
+  await site.waitForURL(/^https:\/\/www\.authenticator\.sh\/cloud-backup/);
+  await site.close();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/settings-backup-off.png` });
   await page.getByRole('button', { name: 'Turn on cloud backup' }).click();
 
-  const paywall = page.getByRole('dialog', { name: 'Keep your codes, even if you lose this computer' });
+  const paywall = page.getByRole('dialog', { name: 'Never lose access to your accounts.' });
   await expect(paywall).toBeVisible();
-  await expect(paywall.getByText('Pro keeps an encrypted copy of your accounts in the cloud', { exact: false })).toBeVisible();
+  await expect(paywall.getByText('Securely back up your 2FA codes', { exact: false })).toBeVisible();
   await expect(paywall.getByText(/account limit/)).toHaveCount(0);
+  // …and not on the paywall, where it would close the popup and the sale with it.
+  await expect(paywall.getByRole('button', { name: 'How cloud backup works' })).toHaveCount(0);
+  // The documents a purchase is made under open as tabs; the close is on disk first.
+  const terms = context.waitForEvent('page');
+  await paywall.getByRole('button', { name: 'Terms' }).click();
+  await (await terms).waitForURL('https://www.authenticator.sh/terms');
+  await expect
+    .poll(async () => {
+      const queued = JSON.stringify(await page.evaluate(() => chrome.storage.local.get(null)));
+      const sent = JSON.stringify(state.syncs.map(x => x.events));
+      return queued.includes('paywall_close') || sent.includes('paywall_close');
+    })
+    .toBe(true);
 
   // Where no one can pay, the server offers no plans, and there is no row to press.
   state.noPlans = true;
@@ -618,6 +659,51 @@ test('cloud backup without Pro: every install sees "Turn on", and it opens the p
   await expect(page.getByRole('button', { name: 'Restore from cloud backup with your license key' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Turn on cloud backup' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Cloud backup' })).toHaveCount(0);
+});
+
+test('the orange cloud in the header: there while cloud backup is off and the server asks for it, with accounts to keep, and it opens the backup paywall', async ({ context, extensionId }) => {
+  const state: MockState = { freeLimit: null, licensed: new Set(), syncs: [], backupIcon: true };
+  await mockBilling(context, state);
+
+  const page = await openPage(context, extensionId, 'popup.html');
+  await syncNow(page);
+  const cloud = page.getByRole('button', { name: 'Cloud backup is off. Click to turn it on' });
+  // Nothing to keep yet: no cloud.
+  await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible();
+  await expect(cloud).toHaveCount(0);
+  const theme = page.getByRole('button', { name: 'Toggle theme' });
+  await expect(theme).toBeVisible();
+
+  await addAccountByHand(page, 'first@example.com', otherSecret(60));
+  await expect(cloud).toBeVisible();
+  await expect(cloud).toHaveAttribute('data-sync-state', 'off');
+  // The cloud takes the theme button's place; the theme stays in Settings.
+  await expect(theme).toHaveCount(0);
+  // The list's popup is as tall as its accounts; with the paywall open it is
+  // held at its greatest height, as Settings is, so it looks the same from both.
+  const root = page.locator('[data-ui="app-column"]').locator('..');
+  expect(await root.evaluate(el => (el as HTMLElement).style.minHeight)).not.toBe('600px');
+  await cloud.click();
+  const paywall = page.getByRole('dialog', { name: 'Never lose access to your accounts.' });
+  await expect.poll(() => root.evaluate(el => (el as HTMLElement).style.minHeight)).toBe('600px');
+  await expect(paywall).toBeVisible();
+  await expect(paywall.getByText(/account limit/)).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // The server turns it off: gone at the next check-in.
+  state.backupIcon = false;
+  await page.evaluate(() => chrome.storage.local.remove(['billingLastSync', 'billingPolicy']));
+  await syncNow(page);
+  await expect(cloud).toHaveCount(0);
+  await expect(theme).toBeVisible();
+
+  // On again, but nothing can be bought here: no cloud either.
+  state.backupIcon = true;
+  state.noPlans = true;
+  await page.evaluate(() => chrome.storage.local.remove(['billingLastSync', 'billingPolicy']));
+  await syncNow(page);
+  await expect(page.getByText('first@example.com')).toBeVisible();
+  await expect(cloud).toHaveCount(0);
 });
 
 test('the cloud backup banner over Settings counts its views, opens the backup paywall, and once closed stays closed', async ({ context, extensionId, serviceWorker }) => {
@@ -633,7 +719,7 @@ test('the cloud backup banner over Settings counts its views, opens the backup p
   await expect(banner).toBeVisible();
   await banner.getByRole('button', { name: /Keep your codes, even if you lose this computer/ }).click();
 
-  const paywall = page.getByRole('dialog', { name: 'Keep your codes, even if you lose this computer' });
+  const paywall = page.getByRole('dialog', { name: 'Never lose access to your accounts.' });
   await expect(paywall).toBeVisible();
   await expect(paywall.getByText(/account limit/)).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -694,7 +780,8 @@ test('the backup banner with its own paywall words, and the rating line the serv
   await expect(paywall).toBeVisible();
   await expect(paywall.getByText('4.8')).toBeVisible();
   await expect(paywall.getByText('200,000+ users')).toBeVisible();
-  await expect(paywall.getByText('Secure payment by Stripe · Cancel anytime')).toBeVisible();
+  // The payment line the server still sends is not drawn (1.16.7).
+  await expect(paywall.getByText('Secure payment by Stripe · Cancel anytime')).toHaveCount(0);
   if (process.env.PAYWALL_SHOTS) {
     await page.screenshot({ path: `${process.env.PAYWALL_SHOTS}/backup-plain-en.png` });
     await page.emulateMedia({ colorScheme: 'dark' });
@@ -719,6 +806,7 @@ test('a server banner over the accounts: in its place, its own paywall, its id t
   await mockBilling(context, state);
   const page = await openPage(context, extensionId, 'popup.html');
   await syncNow(page);
+  await closeCodeTip(page);
   for (let i = 1; i <= 2; i++) await addAccountByHand(page, `u${i}@example.com`, otherSecret(20 + i));
   // The password offer goes first (one ask at a time over the codes).
   await page.getByRole('button', { name: 'Not now' }).click();
@@ -755,7 +843,7 @@ test('a server banner over the accounts: in its place, its own paywall, its id t
   await expect.poll(async () => (await seen()).some((e) => e.n === 'banner_view' && e.p?.id === 'pro-1' && e.p?.place === 'accounts')).toBe(true);
   await expect.poll(async () => (await seen()).some((e) => e.n === 'banner_click' && e.p?.id === 'pro-1')).toBe(true);
   await expect.poll(async () => (await seen()).some((e) => e.n === 'paywall_view' && e.p?.trigger === 'banner' && e.p?.banner === 'pro-1')).toBe(true);
-  await paywall.getByRole('button', { name: 'Continue' }).click();
+  await paywall.getByRole('button', { name: /^Get Pro/ }).click();
   await expect.poll(() => state.checkouts?.[0]).toMatchObject({ trigger: 'banner', banner: 'pro-1' });
 
   // While that purchase is pending, nothing is sold again.
@@ -797,6 +885,7 @@ test('the iPhone banner: over the accounts and, after backup, in Settings; opens
   await mockBilling(context, state);
   const page = await openPage(context, extensionId, 'popup.html');
   await syncNow(page);
+  await closeCodeTip(page);
   // Nothing to move yet, nothing to ask.
   await expect(page.getByRole('region', { name: 'New: iPhone app' })).toHaveCount(0);
   for (let i = 1; i <= 2; i++) await addAccountByHand(page, `u${i}@example.com`, otherSecret(40 + i));
@@ -1075,6 +1164,7 @@ test('keys typed in Add to phone from the banner stay in the dialog', async ({ c
   await mockBilling(context, state);
   const page = await openPage(context, extensionId, 'popup.html');
   await syncNow(page);
+  await closeCodeTip(page);
   for (let i = 1; i <= 2; i++) await addAccountByHand(page, `u${i}@example.com`, otherSecret(40 + i));
   await page.getByRole('button', { name: 'Not now' }).click();
   const banner = page.getByRole('region', { name: 'New: iPhone app' });
@@ -1088,4 +1178,180 @@ test('keys typed in Add to phone from the banner stay in the dialog', async ({ c
   await transfer.getByRole('button', { name: 'Back' }).click();
   await expect(transfer).toHaveCount(0);
   await expect(cards(page)).toHaveCount(2);
+});
+
+test('SHOTS: the header with the orange cloud', async ({ context, extensionId }) => {
+  test.skip(!process.env.SHOTS, 'screenshots only');
+  const state: MockState = {
+    freeLimit: null,
+    licensed: new Set(),
+    syncs: [],
+    backupIcon: true,
+    notices: [{ id: 'news-1', action: 'none', text: { lang: 'en', title: 'Groups are here', body: 'Sort your accounts into groups.' } }],
+  };
+  await mockBilling(context, state);
+  const page = await openPage(context, extensionId, 'popup.html');
+  await page.setViewportSize({ width: 320, height: 480 });
+  await syncNow(page);
+  await addAccountByHand(page, 'first@example.com', otherSecret(61));
+  for (const [lang, style, dark, size] of [['en', 'classic', false, 'small'], ['ru', 'classic', true, 'small'], ['de', 'apple', false, 'small'], ['ja', 'apple', true, 'medium']] as const) {
+    await page.evaluate(([l, s, d, z]) => chrome.storage.local.set({ language: l, uiStyle: s, darkMode: d, popupSize: z }), [lang, style, dark, size] as const);
+    await page.reload();
+    await expect(page.locator('button[data-sync-state="off"]')).toBeVisible();
+    const width = await page.evaluate(() => document.documentElement.scrollWidth);
+    await page.screenshot({ path: `${process.env.SHOTS}/header-${lang}-${style}-${dark ? 'dark' : 'light'}-${width}.png`, clip: { x: 0, y: 0, width, height: 120 } });
+  }
+  // The backup paywall the cloud opens, at both popup sizes, light and dark, with a monthly plan and the rating line.
+  state.withMonth = true;
+  state.social = '4.9 · 250,000+ users';
+  await page.evaluate(() => chrome.storage.local.remove(['billingLastSync', 'billingPolicy']));
+  await syncNow(page);
+  for (const [size, dark] of [['medium', false], ['small', false], ['medium', true], ['small', true]] as const) {
+    await page.evaluate(([z, d]) => chrome.storage.local.set({ language: 'en', uiStyle: 'classic', darkMode: d, popupSize: z }), [size, dark] as const);
+    await page.setViewportSize(size === 'small' ? { width: 320, height: 480 } : { width: 400, height: 600 });
+    await page.reload();
+    await page.locator('button[data-sync-state="off"]').click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${process.env.SHOTS}/paywall-backup-${size}-${dark ? 'dark' : 'light'}.png` });
+    await page.keyboard.press('Escape');
+  }
+  // Two plans only, as tiers 2 and 3 sell.
+  state.withMonth = false;
+  await page.evaluate(() => chrome.storage.local.remove(['billingLastSync', 'billingPolicy']));
+  await syncNow(page);
+  await page.evaluate(() => chrome.storage.local.set({ darkMode: false, popupSize: 'medium' }));
+  await page.setViewportSize({ width: 400, height: 600 });
+  await page.reload();
+  await page.locator('button[data-sync-state="off"]').click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${process.env.SHOTS}/paywall-backup-two-plans.png` });
+});
+
+/** The server's words for one language, as policy/paywall.ts lays them out (SHOTS only). */
+function paywallContentIn(lang: string) {
+  const w = PAYWALL_TEXTS[lang]!;
+  const point = (icon: string, key: 'unlimited' | 'private' | 'backup' | 'auto' | 'restore') => ({ icon, title: w[`point.${key}.title`], text: w[`point.${key}`] });
+  return {
+    lang,
+    limit: { title: w['copy.default.title'], body: w['copy.default.body'], points: [point('infinity', 'unlimited'), point('lock', 'private'), point('cloud', 'backup')] },
+    backup: { title: w['backup.title'], body: w['backup.body'], points: [point('lock', 'private'), point('laptop', 'restore'), point('refresh', 'auto')] },
+    legal: w.legal,
+  };
+}
+
+test('after the backup paywall: no iPhone banner for a day', async ({ context, extensionId }) => {
+  const iphone = { lang: 'en', eyebrow: 'New: iPhone app', title: 'If you lose this computer, your codes stay on your iPhone', cta: 'Put them on iPhone' };
+  const state: MockState = { freeLimit: null, licensed: new Set(), syncs: [], backupIcon: true, banner: [{ id: 'iphone', action: 'phone', place: 'accounts', text: iphone }] };
+  await mockBilling(context, state);
+  const page = await openPage(context, extensionId, 'popup.html');
+  await syncNow(page);
+  await closeCodeTip(page);
+  for (let i = 1; i <= 2; i++) await addAccountByHand(page, `u${i}@example.com`, otherSecret(90 + i));
+  const notNow = page.getByRole('button', { name: 'Not now' });
+  if (await notNow.isVisible()) await notNow.click();
+  await page.reload();
+  const phone = page.getByRole('region', { name: 'New: iPhone app' });
+  await expect(phone).toBeVisible();
+
+  // Weighed paying for the backup, and closed it: the free way to the same safety keeps away.
+  await page.locator('button[data-sync-state="off"]').click();
+  await expect(page.getByRole('dialog', { name: 'Never lose access to your accounts.' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await expect(page.locator('button[data-sync-state="off"]')).toBeVisible();
+  await expect(phone).toHaveCount(0);
+
+  // Off to Checkout and back unpaid: the orange cloud stays — the way back to the purchase.
+  await page.locator('button[data-sync-state="off"]').click();
+  const tabOpened = context.waitForEvent('page');
+  await page.getByRole('dialog').getByRole('button', { name: /^Get Pro/ }).click();
+  await (await tabOpened).close();
+  await page.reload();
+  await expect(page.locator('button[data-sync-state="off"]')).toBeVisible();
+  await page.locator('button[data-sync-state="off"]').click();
+  await expect(page.getByRole('dialog', { name: 'Never lose access to your accounts.' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // A day on, the iPhone banner is back.
+  await page.evaluate(() => chrome.storage.local.set({ billingBackupPaywallLeftAt: Date.now() - 25 * 3_600_000 }));
+  await page.reload();
+  await expect(phone).toBeVisible();
+});
+
+test('the paywall opened right after the language changed speaks the new language, not the last sync\'s', async ({ context, extensionId }) => {
+  const state: MockState = { freeLimit: null, licensed: new Set(), syncs: [], backupIcon: true, byLang: true };
+  await mockBilling(context, state);
+  const page = await openPage(context, extensionId, 'popup.html');
+  await syncNow(page);
+  await addAccountByHand(page, 'first@example.com', otherSecret(81));
+  // A sync in English seconds ago — the forced one the paywall asks for would
+  // be inside the 20 s spacing.
+  await syncNow(page);
+  await page.evaluate(() => chrome.storage.local.set({ language: 'ru' }));
+  await page.reload();
+  await page.locator('button[data-sync-state="off"]').click();
+  const paywall = page.getByRole('dialog', { name: PAYWALL_TEXTS.ru!['backup.title'] });
+  await expect(paywall).toBeVisible();
+  await expect(paywall.getByText(PAYWALL_TEXTS.ru!['point.private.title'])).toBeVisible();
+  await expect(paywall.getByText('Never lose access to your accounts.')).toHaveCount(0);
+});
+
+test('SHOTS: the paywalls', async ({ context, extensionId }) => {
+  test.skip(!process.env.SHOTS, 'screenshots only');
+  const state: MockState = { freeLimit: 1, licensed: new Set(), syncs: [], backupIcon: true, withMonth: true, content: paywallContentIn('en'), social: 'Trusted by 250,000+ users' };
+  await mockBilling(context, state);
+  const page = await openPage(context, extensionId, 'popup.html');
+  await syncNow(page);
+  await addAccountByHand(page, 'first@example.com', otherSecret(71));
+  const sizes = [['medium', false], ['small', false], ['medium', true], ['small', true]] as const;
+  const fit = (size: 'medium' | 'small') => page.setViewportSize(size === 'small' ? { width: 320, height: 480 } : { width: 400, height: 600 });
+
+  // The limit's paywall, in English, as Add opens it.
+  for (const [size, dark] of sizes) {
+    await page.evaluate(([z, d]) => chrome.storage.local.set({ language: 'en', uiStyle: 'classic', darkMode: d, popupSize: z }), [size, dark] as const);
+    await fit(size);
+    await page.reload();
+    const { paywall } = await addOverLimit(page, 'second@example.com', otherSecret(72));
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${process.env.SHOTS}/paywall-limit-${size}-${dark ? 'dark' : 'light'}.png` });
+    // The shield's rings and sparkles, a few frames apart.
+    if (size === 'medium') {
+      for (let f = 0; f < 4; f++) {
+        await page.screenshot({ path: `${process.env.SHOTS}/paywall-hero-${dark ? 'dark' : 'light'}-${f}.png`, clip: { x: 110, y: 0, width: 180, height: 130 } });
+        await page.waitForTimeout(450);
+      }
+    }
+    await paywall.getByRole('button', { name: 'Close' }).first().click();
+  }
+
+  // A medium popup only as tall as its list (the owner's, 2026-12-11: 400×504).
+  await page.evaluate(() => chrome.storage.local.set({ language: 'en', darkMode: false, popupSize: 'medium' }));
+  await page.setViewportSize({ width: 400, height: 504 });
+  await page.reload();
+  await page.locator('button[data-sync-state="off"]').click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${process.env.SHOTS}/paywall-backup-400x504.png` });
+  await page.keyboard.press('Escape');
+
+  // The backup's paywall from the header cloud, in languages with long words.
+  for (const [lang, social] of [['ru', 'Нам доверяют 250 000+ человек'], ['de', 'Über 250.000 Menschen vertrauen uns'], ['ja', '250,000人以上に信頼されています'], ['fr', 'Plus de 250 000 personnes nous font confiance'], ['it', 'Oltre 250.000 persone si fidano di noi'], ['pl', 'Zaufało nam ponad 250 000 osób'], ['es', 'Más de 250.000 personas confían en nosotros'], ['id', 'Dipercaya oleh 250.000+ orang']] as const) {
+    state.content = paywallContentIn(lang);
+    state.social = social;
+    await page.evaluate(l => chrome.storage.local.set({ language: l }), lang);
+    await page.evaluate(() => chrome.storage.local.remove(['billingLastSync', 'billingPolicy']));
+    await syncNow(page);
+    for (const [size, dark] of [['medium', false], ['small', true]] as const) {
+      await page.evaluate(([z, d]) => chrome.storage.local.set({ darkMode: d, popupSize: z }), [size, dark] as const);
+      await fit(size);
+      await page.reload();
+      await page.locator('button[data-sync-state="off"]').click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${process.env.SHOTS}/paywall-backup-${lang}-${size}-${dark ? 'dark' : 'light'}.png` });
+      await page.keyboard.press('Escape');
+    }
+  }
 });

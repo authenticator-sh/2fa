@@ -141,12 +141,14 @@ export async function addAccountByHand(page: Page, name: string, secret = SECRET
   if (before === 0 && !(await fab.isVisible())) {
     await page.getByRole('button', { name: 'I have a secret key' }).click();
   } else {
+    // The + opens a menu: QR code or typing the key; the form opens on that tab.
     await fab.click();
+    await page.getByRole('menuitem', { name: 'Manual', exact: true }).click();
   }
 
   const dialog = page.getByRole('dialog', { name: 'Add Account' });
   await expect(dialog).toBeVisible();
-  // The form opens on the QR tab; typing a key is the other one.
+  // The chooser's way in opens on the QR tab; the + menu's "Manual" on this one.
   await dialog.getByRole('button', { name: 'Manual', exact: true }).click();
   await expect(dialog.getByRole('button', { name: 'Manual', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await dialog.getByLabel('Account Name').fill(name);
@@ -192,4 +194,13 @@ export function totp(secret: string, timeMs: number): string {
   const offset = mac[mac.length - 1] & 0x0f;
   const value = (mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000;
   return String(value).padStart(6, '0');
+}
+
+/**
+ * Close "The site says the code is wrong?" in advance (CodeRejectedTip): a new
+ * install with one to three accounts sees it over the list, and while it is
+ * there the server's banner waits. For tests about the banner.
+ */
+export async function closeCodeTip(page: Page): Promise<void> {
+  await page.evaluate(() => chrome.storage.local.set({ codeTipDismissed: true }));
 }

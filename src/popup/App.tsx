@@ -1,5 +1,5 @@
 import { useCallback, useState, useMemo, useRef, useEffect } from 'react';
-import { Camera, Keyboard, Plus, Settings, AlertTriangle, HelpCircle, Moon, Sun, Sparkles, ArrowLeft, Copy, Pin, PinOff, FolderInput, CheckSquare, Share2, Pencil, Trash2, X, ChevronDown, Globe, Smartphone, QrCode } from 'lucide-react';
+import { Camera, ClipboardPaste, FileUp, Keyboard, Plus, Settings, AlertTriangle, HelpCircle, Moon, Sun, Sparkles, ArrowLeft, Copy, Pin, PinOff, FolderInput, CheckSquare, Share2, Pencil, Trash2, X, ChevronDown, Globe, Smartphone, QrCode } from 'lucide-react';
 import { ContextMenu, SEPARATOR, type MenuEntry } from '@/components/ContextMenu';
 import { useAccounts } from '@/hooks/useAccounts';
 import { useVault } from '@/hooks/useVault';
@@ -14,6 +14,7 @@ import { EditAccountModal } from '@/components/EditAccountModal';
 import { ShareModal } from '@/components/ShareModal';
 import { AccountQrModal } from '@/components/AccountQrModal';
 import { BackupReminder } from '@/components/BackupReminder';
+import { CodeRejectedTip, useCodeTip } from '@/components/CodeRejectedTip';
 import { UpdateModal } from '@/components/UpdateModal';
 import { ReviewPrompt } from '@/components/ReviewPrompt';
 import { Logo } from '@/components/Logo';
@@ -153,6 +154,8 @@ const APP_VERSION = (() => {
  * served under three names — so it is read once here rather than held in state.
  */
 const HOST = detectHost();
+/** localStorage: whether the header's cloud was drawn the last time (headerCloudShown). */
+const HEADER_CLOUD_KEY = 'headerCloudShown';
 
 /**
  * The site the floating window was opened for, from its URL.
@@ -231,6 +234,27 @@ function App() {
   // Seeded from the synchronous mirror, like the size below, so the first
   // paint is already in the chosen style and theme.
   const [darkMode, setDarkMode] = useState(() => cachedAppearance().dark);
+  /**
+   * The header's cloud is drawn (CloudSyncIndicator): the theme button gives it
+   * the room. Seeded from the last open, like the appearance above, so the
+   * first frame already has the right buttons — no theme button flashing
+   * before the cloud takes its place.
+   */
+  const [headerCloudShown, setHeaderCloudShownState] = useState(() => {
+    try {
+      return localStorage.getItem(HEADER_CLOUD_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const setHeaderCloudShown = useCallback((shown: boolean) => {
+    setHeaderCloudShownState(shown);
+    try {
+      localStorage.setItem(HEADER_CLOUD_KEY, shown ? '1' : '0');
+    } catch {
+      // A page without localStorage: the first frame may show the theme button.
+    }
+  }, []);
   const [uiStyle, setUiStyle] = useState<UiStyle>(() => cachedAppearance().style);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [sharingAccount, setSharingAccount] = useState<Account | null>(null);
@@ -746,11 +770,13 @@ function App() {
   // that came in afterwards pushed the codes down under a reaching cursor
   // (ServerBanner). The wait is milliseconds, and capped.
   const bannersReady = useServerBannersReady();
+  // And with the tip over a new install's list decided, for the same reason (CodeRejectedTip).
+  const [codeTipReady, codeTipEligible, dismissCodeTip] = useCodeTip();
   /** The accounts are read and on hand: not before the vault state is known, nor behind the lock screen. */
   const accountsReadable = accountsLoaded && !loading;
   // And with the backup reminder and the password offer decided (noticesSettled).
   const listView = chooseListView({
-    loading: loading || !bannersReady || (accountsReadable && !noticesSettled),
+    loading: loading || !bannersReady || !codeTipReady || (accountsReadable && !noticesSettled),
     total: accounts.length,
     shown: filteredAccounts.length,
     failed: Boolean(error),
@@ -1937,6 +1963,11 @@ function App() {
   // (owner 2026-12-08). It comes back once the line is closed or gone.
   const trialLineDue = !trialLines.decided || trialLines.ending !== null || trialLines.lapsed !== null;
   const vaultPromptVisible = showVaultPrompt && !showBackupReminder && !error && timeOffsetSec === null && !showSettings && !trialLineDue;
+  // "The site says the code is wrong?" (CodeRejectedTip): a new install's first
+  // two days, one to three accounts. Over the list, as one more ask of the
+  // same kind, so not next to the others; the server's banner waits for it.
+  const codeTipVisible =
+    codeTipEligible && accounts.length >= 1 && accounts.length <= 3 && !vaultPromptVisible && !showBackupReminder && !trialLineDue;
   // The server's vault banner asks what VaultPrompt asks, so never both at once.
   const offersVaultBanner = offersVault && accounts.length > 0 && !vaultPromptVisible;
   const vaultPromptCounted = useRef(false);
@@ -2141,7 +2172,7 @@ function App() {
   // own, so there is nothing here to leak.
   if (vault.enabled === true && vault.locked) {
     return (
-      <div style={rootSizeStyle(HOST, popupSize)} className={`overflow-hidden flex flex-col ${rootTheme}`}>
+      <div style={rootSizeStyle(HOST, popupSize, paywallOpen || backupOfferOpen)} className={`overflow-hidden flex flex-col ${rootTheme}`}>
         <div className="flex-1 flex flex-col bg-white dark:bg-dark-900 overflow-hidden">
           <div className="bg-white dark:bg-dark-900 border-b border-gray-200 dark:border-dark-700 p-4">
             <div className="flex items-center justify-between">
@@ -2189,7 +2220,12 @@ function App() {
   const behindOverlay = (overlayOpen ? { inert: '' } : {}) as { inert?: string };
 
   return (
-    <div style={rootSizeStyle(HOST, popupSize, showSettings)} className={`overflow-hidden flex flex-col ${rootTheme}`}>
+    // Held at its greatest height while Settings or the paywall is open: the
+    // paywall lays itself out by the window's height, and the list's popup —
+    // as tall as its accounts — showed it smaller than Settings' did (owner,
+    // 2026-12-11: "different styles from the list and from Settings"). The
+    // free trial's offer too: it has its own compact layout for short windows.
+    <div style={rootSizeStyle(HOST, popupSize, showSettings || paywallOpen || backupOfferOpen)} className={`overflow-hidden flex flex-col ${rootTheme}`}>
       <div data-ui="app-column" className="flex-1 flex flex-col bg-white dark:bg-dark-900 overflow-hidden">
       {/* display:contents, so this changes nothing about the layout and only
           carries `inert` for everything a full-screen view covers. It has to
@@ -2272,15 +2308,17 @@ function App() {
             {/* Cloud backup's state, there only while it is on here: a tick
                 when synced, like Google Authenticator's cloud. Opens Settings
                 at cloud backup. */}
-            {!guidePath && <CloudSyncIndicator language={language} onOpen={openCloudBackup} />}
+            {!guidePath && <CloudSyncIndicator language={language} onOpen={openCloudBackup} hasAccounts={accounts.length > 0} onShown={setHeaderCloudShown} expected={headerCloudShown} />}
             {!guidePath && (
               <NotificationBell language={language} offersVault={offersVault} onVault={() => setShowVaultSetup(true)} />
             )}
             {/* Not while a branch of the guide is open: someone following steps
                 with a phone in the other hand is not choosing a theme, and the
                 title — a whole sentence there — needs the room. Help and
-                Settings stay: the steps send people to both. */}
-            {!guidePath && (
+                Settings stay: the steps send people to both. Nor while the
+                cloud is there (owner, 2026-12-11): it takes this place, and the
+                theme stays in Settings → General. */}
+            {!guidePath && !headerCloudShown && (
               <button
                 data-ui="theme-toggle"
                 onClick={handleThemeToggle}
@@ -2777,7 +2815,10 @@ function App() {
         data-ui="list-pane"
         className={`flex-1 overflow-y-auto ${
           listView === 'list' ? 'bg-white dark:bg-dark-800' : 'bg-gray-50 dark:bg-dark-900'
-        } ${listView === 'empty' ? 'flex flex-col' : ''}`}
+        } ${listView === 'empty' ? 'flex flex-col' : ''} ${
+          // Room under the chooser for the + button, so it covers no row.
+          listView === 'empty' && !openGuidePath ? 'pb-16' : ''
+        }`}
       >
         {listView === 'loading' ? (
           <div className="flex items-center justify-center h-full">
@@ -2877,7 +2918,10 @@ function App() {
             {!isFiltered && whatsNewVersion === null && !showBackupReminder && !trialLines.ending && trialLines.lapsed && (
               <LapsedLine language={language} lapsed={trialLines.lapsed} onClose={trialLines.closeLapsed} />
             )}
-            {!isFiltered && whatsNewVersion === null && !vaultPromptVisible && !showBackupReminder && !trialLineDue && !trialLines.quiet && (
+            {!isFiltered && whatsNewVersion === null && codeTipVisible && (
+              <CodeRejectedTip language={language} onClose={dismissCodeTip} />
+            )}
+            {!isFiltered && whatsNewVersion === null && !vaultPromptVisible && !showBackupReminder && !trialLineDue && !trialLines.quiet && !codeTipVisible && (
               <ServerBanner
                 language={language}
                 place="accounts"
@@ -3116,44 +3160,97 @@ function App() {
         />
       )}
 
-      {addMenuAt && hostAddMenu && (
+      {addMenuAt && (
         <ContextMenu
           x={addMenuAt.x}
           y={addMenuAt.y}
           above
-          items={[
-            {
-              label: hostAddMenu.scan(),
-              icon: Camera,
-              onSelect: () => {
-                setAddMenuAt(null);
-                void reportAddStep('qr', 'camera_page');
-                void chrome.tabs.create({ url: chrome.runtime.getURL('scan.html') });
-              },
-            },
-            {
-              label: hostAddMenu.key(),
-              icon: Keyboard,
-              onSelect: () => {
-                setAddMenuAt(null);
-                openAddAccount('manual');
-              },
-            },
-          ]}
-          onClose={() => setAddMenuAt(null)}
+          items={
+            hostAddMenu
+              ? [
+                  {
+                    label: hostAddMenu.scan(),
+                    icon: Camera,
+                    onSelect: () => {
+                      setAddMenuAt(null);
+                      void reportAddStep('qr', 'camera_page');
+                      void chrome.tabs.create({ url: chrome.runtime.getURL('scan.html') });
+                    },
+                  },
+                  {
+                    label: hostAddMenu.key(),
+                    icon: Keyboard,
+                    onSelect: () => {
+                      setAddMenuAt(null);
+                      openAddAccount('manual');
+                    },
+                  },
+                ]
+              : // The extension and the Mac app: the two tabs of the form, so
+                // it opens on the one the user picked.
+                [
+                  {
+                    label: t('addAccount.qrCode'),
+                    icon: QrCode,
+                    onSelect: () => {
+                      setAddMenuAt(null);
+                      openAddAccount('qr');
+                    },
+                  },
+                  {
+                    label: t('addAccount.manual'),
+                    icon: Keyboard,
+                    onSelect: () => {
+                      setAddMenuAt(null);
+                      openAddAccount('manual');
+                    },
+                  },
+                  SEPARATOR,
+                  // Moving a whole app over, as the form's own line offers.
+                  {
+                    label: t('addAccount.importFile'),
+                    icon: FileUp,
+                    onSelect: () => {
+                      setAddMenuAt(null);
+                      void reportAddStep('import', 'add_menu');
+                      handleImportClick();
+                    },
+                  },
+                  {
+                    label: t('import.pasteTitle'),
+                    icon: ClipboardPaste,
+                    onSelect: () => {
+                      setAddMenuAt(null);
+                      void reportAddStep('paste', 'add_menu');
+                      void handlePasteLinks();
+                    },
+                  },
+                ]
+          }
+          onClose={returnFocus => {
+            setAddMenuAt(null);
+            if (returnFocus) document.querySelector<HTMLElement>('[data-add-fab]')?.focus();
+          }}
         />
       )}
 
-      {/* Add Button (Floating Action Button) */}
-      {!showSettings && accounts.length > 0 && !selection && (
+      {/* Add Button (Floating Action Button). On the first-run chooser too
+          (owner, 2026-12-11): the same menu, with a file and links, next to
+          the chooser's rows; not on a chooser's sub-page, which has its own Back. */}
+      {!showSettings && !selection && (accounts.length > 0 || (listView === 'empty' && !openGuidePath)) && (
         <button
           onClick={event => {
-            // On a phone: a menu above the button, the two ways in.
-            if (!hostAddMenu) return openAddAccount();
+            // A menu above the button, the two ways in: QR code or typing the
+            // key here (the form then opens on that tab); on a phone, the
+            // camera or the key.
             const box = event.currentTarget.getBoundingClientRect();
             setAddMenuAt({ x: box.right, y: box.top - 8 });
           }}
-          className="fixed bottom-4 end-4 w-14 h-14 bg-accent-600 hover:bg-accent-700 text-white rounded-full shadow-lg hover:shadow-xl transition-all flex items-center justify-center"
+          data-add-fab
+          aria-haspopup="menu"
+          aria-expanded={addMenuAt !== null}
+          // Over the support footer while the list is empty, not on top of it.
+          className={`fixed ${accounts.length === 0 ? 'bottom-12' : 'bottom-4'} end-4 w-14 h-14 bg-accent-600 hover:bg-accent-700 text-white rounded-full shadow-lg hover:shadow-xl transition-all flex items-center justify-center`}
           title={t('accounts.addAccount')}
           aria-label={t('accounts.addAccount')}
         >

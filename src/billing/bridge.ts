@@ -6,7 +6,7 @@
 /**
  * Where the paywall was opened from; `backup` is cloud backup's "Turn on" in
  * Settings, for anyone without Pro, `backup_banner` a server banner offering
- * the same, and `banner` a server banner that opens the paywall itself.
+ * the same, `backup_header` the orange cloud in the header while it is off, and `banner` a server banner that opens the paywall itself.
  * `backup_keep` keeps the free cloud backup trial going (its last days' line,
  * Settings) and `backup_lapsed` turns it back on once it is over
  * (billing/backup-trial.ts).
@@ -21,6 +21,7 @@ export type PaywallTrigger =
   | 'settings'
   | 'backup'
   | 'backup_banner'
+  | 'backup_header'
   | 'banner'
   | 'backup_keep'
   | 'backup_lapsed';
@@ -42,6 +43,14 @@ export interface LimitContext {
  * - `closed`: nothing happened.
  */
 export type PaywallResult = 'partial' | 'activated' | 'checkout' | 'closed';
+
+/** Opened to sell the backup: its "Turn on", the header's cloud, the banner over Settings, or the free trial's keep and end. */
+export const isBackupTrigger = (trigger: PaywallTrigger): boolean =>
+  trigger === 'backup' ||
+  trigger === 'backup_banner' ||
+  trigger === 'backup_header' ||
+  trigger === 'backup_keep' ||
+  trigger === 'backup_lapsed';
 
 export interface PaywallRequest {
   id: number;
@@ -149,7 +158,7 @@ export function getStoreRestore(): StoreRestore | null {
  */
 export type BackupOfferResult = 'on' | 'later';
 /** What opened it: the screen after an add, or a "Turn on" pressed in Settings, on the banner, in the bell. */
-export type BackupOfferFrom = 'add' | 'settings' | 'banner' | 'bell';
+export type BackupOfferFrom = 'add' | 'settings' | 'banner' | 'bell' | 'header';
 
 export interface BackupOfferRequest {
   id: number;

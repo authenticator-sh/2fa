@@ -33,6 +33,7 @@ import {
   type CodeState,
 } from '@/billing/cloud-backup';
 import { billingErrorMessage } from '@/billing/messages';
+import { cloudBackupUrl } from '@/utils/links';
 import { isPro, readEntitlement, readInstall, readPolicy, readSyncedLicenseKey, readTrialKey } from '@/billing/state';
 import { hasPendingCheckout, syncBilling } from '@/billing/sync';
 import type { Entitlement } from '@/billing/types';
@@ -62,6 +63,8 @@ export interface LocalState {
   buyable: boolean;
   /** A purchase was opened and is not confirmed yet: no second offer meanwhile. */
   pending: boolean;
+  /** The server shows the orange cloud in the header while the backup is off (policy ui.backup_icon). */
+  offIcon: boolean;
 }
 
 type Server =
@@ -89,6 +92,7 @@ export async function readCloudBackupLocal(): Promise<LocalState> {
     failedAt: upload.failedAt,
     buyable: !!policy && policy.paywall.plans.length > 0,
     pending,
+    offIcon: policy?.ui.backup_icon === true,
   };
 }
 
@@ -418,9 +422,20 @@ export function CloudBackupSettings({ language, onRestored }: CloudBackupSetting
           ) : undefined
         }
       >
-        <button type="button" onClick={() => setByKey(open => !open)} aria-expanded={byKey} className={`${settingsButton.link} mt-2`}>
-          {t('cloud.keyRestoreLink')}
-        </button>
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+          <button type="button" onClick={() => setByKey(open => !open)} aria-expanded={byKey} className={settingsButton.link}>
+            {t('cloud.keyRestoreLink')}
+          </button>
+          {/* Here, not on the paywall (owner, 2026-12-11): a tab opened from
+              the popup closes it, and here nothing is lost by that. A button,
+              not a link: the Mac and iPhone apps open a page only through
+              chrome.tabs.create. */}
+          {offer && (
+            <button type="button" onClick={() => void chrome.tabs.create({ url: cloudBackupUrl(language) })} className={settingsButton.link}>
+              {t('paywall.howBackup')}
+            </button>
+          )}
+        </div>
         {byKey && <RestoreWithKey language={language} copyList={copyList} />}
       </SettingRow>
     );
@@ -688,9 +703,15 @@ export function CloudBackupSettings({ language, onRestored }: CloudBackupSetting
       {trialOn && <div className="mt-2">{trialButton('backup_keep', trialWords!.ui.keep)}</div>}
       {copies.length > 0 && copyList(copies)}
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <button type="button" onClick={() => setShowCode(open => !open)} aria-expanded={showCode} className={settingsButton.link}>
-          {showCode ? t('cloud.hideCode') : t('cloud.showCode')}
-        </button>
+        <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <button type="button" onClick={() => setShowCode(open => !open)} aria-expanded={showCode} className={settingsButton.link}>
+            {showCode ? t('cloud.hideCode') : t('cloud.showCode')}
+          </button>
+          {/* What the copy is and how it comes back, for someone who has just turned it on. */}
+          <button type="button" onClick={() => void chrome.tabs.create({ url: cloudBackupUrl(language) })} className={settingsButton.link}>
+            {t('paywall.howBackup')}
+          </button>
+        </span>
         <button type="button" disabled={busy !== null} onClick={() => void turnOff()} className={settingsButton.danger}>
           {t('cloud.turnOff')}
         </button>

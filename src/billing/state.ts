@@ -27,6 +27,13 @@ export const BILLING_KEYS = {
   lastSync: 'billingLastSync',
   pendingCheckout: 'billingPendingCheckout',
   paywallSeenAt: 'billingPaywallSeenAt',
+  /**
+   * When a paywall about the cloud backup last closed without Pro (ms). For a
+   * day after, the iPhone banner — "lose the computer, the codes stay on the
+   * phone", free — does not stand over the list: right after someone weighed
+   * paying for that very thing it only talked them out of it (owner, 2026-12-11).
+   */
+  backupPaywallLeftAt: 'billingBackupPaywallLeftAt',
   /** The key this install holds (typed in, or handed over after a purchase here), kept to put back in sync. */
   licenseKey: 'billingKey',
   /** When the server last answered with a policy that verified (ms, this machine's clock). */
@@ -415,9 +422,11 @@ function readPaywallPart(value: unknown, bodyMax = 300): PaywallPart | null {
   const points = (Array.isArray(v.points) ? v.points : [])
     .map((p) => {
       if (!p || typeof p !== 'object') return null;
-      const { icon, text } = p as Record<string, unknown>;
+      const { icon, text, title: heading } = p as Record<string, unknown>;
       const t = plainText(text, 60);
-      return t && PAYWALL_ICONS.includes(icon as PaywallIcon) ? { icon: icon as PaywallIcon, text: t } : null;
+      const h = plainText(heading, 40);
+      if (!t || !PAYWALL_ICONS.includes(icon as PaywallIcon)) return null;
+      return h ? { icon: icon as PaywallIcon, text: t, title: h } : { icon: icon as PaywallIcon, text: t };
     })
     .filter((p): p is PaywallPart['points'][number] => p !== null)
     .slice(0, 3);
@@ -511,7 +520,8 @@ export function readPolicyPayload(payload: Record<string, unknown>): Policy | nu
     },
     prices: readPrices(payload.prices),
     // Absent from a policy issued before the field existed: imports free, the owner's call.
-    ui: { pro_in_settings: ui.pro_in_settings === true, import_partial: ui.import_partial !== false, import_free: ui.import_free !== false },
+    // backup_icon: off unless the server says so (absent before it existed).
+    ui: { pro_in_settings: ui.pro_in_settings === true, import_partial: ui.import_partial !== false, import_free: ui.import_free !== false, backup_icon: ui.backup_icon === true },
     // Absent from a policy issued before banners were the server's: the backup banner 1.15.0 showed by itself.
     banners: 'banner' in payload ? readBanners(payload.banner) : [SHIPPED_BANNER],
     notices: readNotices(payload.notices),

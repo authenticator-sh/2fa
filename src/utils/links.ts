@@ -61,3 +61,12 @@ export function whatsNewUrl(language: string, version?: string): string {
   const path = version ? `${base}/${version}` : base;
   return `https://www.authenticator.sh${path}`;
 }
+
+/**
+ * How cloud backup works, in the reader's own language — where the backup
+ * paywall's "How cloud backup works" goes. Same www-and-no-/en rule as helpUrl.
+ */
+export function cloudBackupUrl(language: string): string {
+  const site = siteLanguage(language);
+  return `https://www.authenticator.sh${site === 'en' ? '' : `/${site}`}/cloud-backup`;
+}

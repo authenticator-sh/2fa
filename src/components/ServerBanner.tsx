@@ -19,7 +19,12 @@ interface BannerData {
   dismissed: string[];
   phoneMoved: boolean;
   local: LocalState | null;
+  /** When a backup paywall last closed without Pro (BILLING_KEYS.backupPaywallLeftAt). */
+  backupLeftAt: number | null;
 }
+
+/** How long after a backup paywall closed without Pro the iPhone banner keeps away. */
+const PHONE_QUIET_MS = 24 * 3_600_000;
 
 let data: BannerData | null = null;
 let started = false;
@@ -28,7 +33,7 @@ const listeners = new Set<() => void>();
 const notify = () => listeners.forEach(listener => listener());
 
 async function readBannerData(): Promise<BannerData> {
-  const [banners, dismissed, phoneMoved, local] = await Promise.all([
+  const [banners, dismissed, phoneMoved, local, backupLeftAt] = await Promise.all([
     readInstall()
       .then(install => (install ? readPolicy(install.id) : null))
       .then(
@@ -38,8 +43,12 @@ async function readBannerData(): Promise<BannerData> {
     readDismissedBanners(),
     readPhoneMoved(),
     readCloudBackupLocal().catch(() => null),
+    chrome.storage.local.get(BILLING_KEYS.backupPaywallLeftAt).then(
+      got => (typeof got[BILLING_KEYS.backupPaywallLeftAt] === 'number' ? (got[BILLING_KEYS.backupPaywallLeftAt] as number) : null),
+      () => null,
+    ),
   ]);
-  return { banners, dismissed, phoneMoved, local };
+  return { banners, dismissed, phoneMoved, local, backupLeftAt };
 }
 
 function refresh(): void {
@@ -56,7 +65,7 @@ function refresh(): void {
     .catch(() => {
       // Unreadable: no banners, and nothing kept waiting for them.
       if (data) return;
-      data = { banners: [], dismissed: [], phoneMoved: false, local: null };
+      data = { banners: [], dismissed: [], phoneMoved: false, local: null, backupLeftAt: null };
       notify();
     });
 }
@@ -198,18 +207,24 @@ export function ServerBanner({
   const tracked = useRef<string | null>(null);
   const appearedAt = useRef(0);
 
-  const decide = (d: BannerData | null) =>
-    !d || !d.local
-      ? null
-      : pickBanner(d.banners, {
-          place,
-          language,
-          offersBackup: offersCloudBackup(d.local) && hasAccounts,
-          canBuy: !d.local.hasPro && !d.local.pending && d.local.buyable,
-          offersVault: offersVault && !!onVault,
-          offersPhone: hasAccounts && !d.phoneMoved && !!onPhone && !!phoneAppUrl(),
-          dismissed: d.dismissed,
-        });
+  const decide = (d: BannerData | null): Banner | null => {
+    if (!d || !d.local) return null;
+    return pickBanner(d.banners, {
+      place,
+      language,
+      offersBackup: offersCloudBackup(d.local) && hasAccounts,
+      canBuy: !d.local.hasPro && !d.local.pending && d.local.buyable,
+      offersVault: offersVault && !!onVault,
+      offersPhone:
+        hasAccounts &&
+        !d.phoneMoved &&
+        !!onPhone &&
+        !!phoneAppUrl() &&
+        // Not the free way to the same safety right after the paid one was weighed.
+        !(d.backupLeftAt !== null && Date.now() - d.backupLeftAt < PHONE_QUIET_MS && Date.now() >= d.backupLeftAt),
+      dismissed: d.dismissed,
+    });
+  };
   // Over the list a banner is there from the list's first frame or not at all
   // this time: one that came in later pushed the codes down under a reaching
   // cursor. What was in when this mounted is all it may show — it can still go
@@ -293,15 +308,49 @@ export function ServerBanner({
   const cta = own ? own.cta : shown.text ? shown.text.cta : shipped.cta;
 
   return (
+    <BannerCard
+      icon={Icon}
+      eyebrow={eyebrow}
+      title={title}
+      cta={cta}
+      closeLabel={t('common.close')}
+      accounts={place === 'accounts'}
+      onOpen={() => void open()}
+      onClose={close}
+    />
+  );
+}
+
+/** The blue card every banner is drawn as. */
+function BannerCard({
+  icon: Icon,
+  eyebrow,
+  title,
+  cta,
+  closeLabel,
+  accounts,
+  onOpen,
+  onClose,
+}: {
+  icon: typeof Cloud;
+  eyebrow?: string | null;
+  title: string;
+  cta: string;
+  closeLabel: string;
+  accounts: boolean;
+  onOpen: () => void;
+  onClose: () => void;
+}) {
+  return (
     <section
       aria-label={eyebrow ?? title}
-      className={`relative overflow-hidden rounded-xl bg-gradient-to-br from-accent-600 to-accent-700 text-white shadow-sm${place === 'accounts' ? ' mx-3 mt-3 mb-1' : ''}`}
+      className={`relative overflow-hidden rounded-xl bg-gradient-to-br from-accent-600 to-accent-700 text-white shadow-sm${accounts ? ' mx-3 mt-3 mb-1' : ''}`}
     >
       {/* The icon again, large and faint, bleeding off the corner. */}
       <Icon size={96} strokeWidth={1.25} aria-hidden className="pointer-events-none absolute -bottom-6 -end-4 text-white/10" />
       <button
         type="button"
-        onClick={() => void open()}
+        onClick={onOpen}
         className="relative flex w-full items-center gap-3 p-3.5 pe-9 text-start focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-white"
       >
         <span className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-white/15 ring-1 ring-white/25">
@@ -318,9 +367,9 @@ export function ServerBanner({
       </button>
       <button
         type="button"
-        onClick={close}
-        aria-label={t('common.close')}
-        title={t('common.close')}
+        onClick={onClose}
+        aria-label={closeLabel}
+        title={closeLabel}
         className="absolute end-2 top-2 rounded-full p-1 text-white/70 transition-colors hover:bg-white/15 hover:text-white"
       >
         <X size={14} aria-hidden />

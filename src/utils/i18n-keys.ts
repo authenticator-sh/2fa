@@ -17,6 +17,7 @@ type TranslationKeys = {
   'cloudSync.synced': string;
   'cloudSync.syncing': string;
   'cloudSync.problem': string;
+  'cloudSync.off': string;
 
   // Search
   'search.placeholder': string;
@@ -237,6 +238,11 @@ type TranslationKeys = {
   'warning.clockOff': string;
   'warning.clockOffUncorrected': string;
   'warning.dismiss': string;
+
+  // "The site says the code is wrong?" over a new install's list (CodeRejectedTip)
+  'codeTip.title': string;
+  'codeTip.body': string;
+  'codeTip.more': string;
 
   // Delete confirmation
   'delete.confirm': string;
@@ -707,6 +713,10 @@ type BillingTranslationKeys = {
   'paywall.activate': string;
   'paywall.restore': string;
   'paywall.restoreHint': string;
+  'paywall.privacy': string;
+  'paywall.terms': string;
+  'paywall.refund': string;
+  'paywall.howBackup': string;
   'paywall.emailPlaceholder': string;
   'paywall.send': string;
   'paywall.restoreSent': string;

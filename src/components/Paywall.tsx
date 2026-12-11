@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Cloud, Infinity as InfinityIcon, KeyRound, Laptop, Loader2, Lock, Mail, MailCheck, RefreshCw, X } from 'lucide-react';
-import { Logo } from '@/components/Logo';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Check, Cloud, Infinity as InfinityIcon, KeyRound, Laptop, Loader2, MailCheck, Star, X, Zap } from 'lucide-react';
 import { useEscapeLayer, useReturnFocus } from '@/hooks/useLayer';
 import { createT, type Language, type TranslationKey } from '@/utils/i18n';
 import { toast } from '@/utils/ui-feedback';
 import { activateLicenseKey, recoverLicense, startCheckout } from '@/billing/actions';
 import { BillingApiError } from '@/billing/api';
-import type { PaywallRequest, PaywallResult, PaywallTrigger } from '@/billing/bridge';
+import { isBackupTrigger, type PaywallRequest, type PaywallResult, type PaywallTrigger } from '@/billing/bridge';
 import { track } from '@/billing/events';
-import { formatPrice, monthlyEquivalent, yearlySaving } from '@/billing/format';
+import { formatPrice, yearlySaving } from '@/billing/format';
 import { billingErrorMessage } from '@/billing/messages';
 import { BILLING_KEYS, isPro, readEntitlement, readInstall, readPolicy } from '@/billing/state';
 import { readUnprotected, trialPhase, withDate, type TrialPhase } from '@/billing/backup-trial';
@@ -17,6 +16,7 @@ import type { Account } from '@/types';
 import { syncBilling, syncFromWorker } from '@/billing/sync';
 import type { DisplayPrice, PaywallIcon, Policy } from '@/billing/types';
 import { serverTextLanguage } from '@/utils/language';
+import { detectHost } from '@/utils/open-mode';
 
 /**
  * The paywall. It takes the whole screen, like Add account: in a 400px popup
@@ -41,9 +41,15 @@ interface PaywallProps {
   request: PaywallRequest;
 }
 
-/** Opened to sell the backup: its "Turn on", the banner over Settings, or the free trial's keep and end. */
-const isBackupTrigger = (trigger: PaywallTrigger): boolean =>
-  trigger === 'backup' || trigger === 'backup_banner' || trigger === 'backup_keep' || trigger === 'backup_lapsed';
+/** Longest "Save N%" a year tile's badge holds whole in the 400px popup; longer ones say "−N%". */
+const SAVE_MAX_CHARS = 11;
+
+/** The documents a purchase is made under, in the paywall's last line. */
+const DOCUMENTS: [TranslationKey, string][] = [
+  ['paywall.privacy', 'https://www.authenticator.sh/privacy'],
+  ['paywall.terms', 'https://www.authenticator.sh/terms'],
+  ['paywall.refund', 'https://www.authenticator.sh/refund-policy'],
+];
 
 /** Opened by the free cloud backup trial (billing/backup-trial.ts): its own words, when they came. */
 const isTrialTrigger = (trigger: PaywallTrigger): boolean => trigger === 'backup_keep' || trigger === 'backup_lapsed';
@@ -58,13 +64,124 @@ const UNPROTECTED_SHOWN = 4;
 // from the backup, the three points say how the copy works instead of listing
 // Pro's other things (four in five closed that paywall within six seconds
 // when they did, October 2026). The marks are drawn here, picked by name.
-const ICONS: Record<PaywallIcon, typeof Cloud> = { infinity: InfinityIcon, lock: Lock, cloud: Cloud, refresh: RefreshCw, laptop: Laptop };
+// Since 1.16.7 the lock is drawn as a shield with a lock and the refresh as a
+// bolt ("automatic"), filled, as in the owner's mockup (2026-12-11); the names
+// stay the server's.
+const ICONS: Record<PaywallIcon, (props: { size: number; className: string }) => ReactElement> = {
+  infinity: props => <InfinityIcon {...props} strokeWidth={2} aria-hidden />,
+  lock: ShieldLockMark,
+  cloud: props => <Cloud {...props} strokeWidth={2} aria-hidden />,
+  refresh: props => <Zap {...props} fill="currentColor" strokeWidth={1.5} aria-hidden />,
+  laptop: props => <Laptop {...props} strokeWidth={2} aria-hidden />,
+};
+
+/** A filled shield with a lock cut out of it. */
+function ShieldLockMark({ size, className }: { size: number; className: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden className={className}>
+      <path d="M12 2 4 5v6.2c0 5 3.4 9.4 8 10.8 4.6-1.4 8-5.8 8-10.8V5l-8-3Z" fill="currentColor" />
+      <rect x="9" y="11" width="6" height="5" rx="1" className="fill-white dark:fill-neutral-900" />
+      <path d="M10.2 11V9.6a1.8 1.8 0 0 1 3.6 0V11" fill="none" strokeWidth="1.4" className="stroke-white dark:stroke-neutral-900" />
+    </svg>
+  );
+}
 
 type Failure = { at: 'checkout' | 'key' | 'restore'; text: string };
 
 /** The key and email fields. */
 const FIELD =
   'h-9 min-w-0 flex-1 rounded-md border border-neutral-200 bg-white px-3 text-sm text-neutral-900 placeholder:text-neutral-400 transition-shadow focus:border-accent-600 focus:outline-none focus:ring-[3px] focus:ring-accent-600/15 dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100 dark:focus:border-accent-300 dark:focus:ring-accent-300/20';
+
+/** Month, year, lifetime, pass: the order the plans stand in, left to right. */
+function planOrder(price: DisplayPrice): number {
+  if (price.kind === 'sub') return price.interval === 'month' ? 0 : 1;
+  return price.kind === 'life' ? 2 : 3;
+}
+
+/**
+ * The paywall's picture: a glossy shield with a lock, in a soft halo with two
+ * faint rings and a few sparkles — what is bought here is that the codes are
+ * safe. Drawn, not an image: it follows the theme's blue and costs nothing to
+ * load. One paywall is open at a time, so the ids cannot clash.
+ */
+function ShieldHero() {
+  // A four-pointed sparkle centred on (x, y), r from the centre to a tip.
+  const sparkle = (x: number, y: number, r: number) => {
+    const k = r * 0.28;
+    return `M${x} ${y - r} C${x + k * 0.4} ${y - k} ${x + k} ${y - k * 0.4} ${x + r} ${y} C${x + k} ${y + k * 0.4} ${x + k * 0.4} ${y + k} ${x} ${y + r} C${x - k * 0.4} ${y + k} ${x - k} ${y + k * 0.4} ${x - r} ${y} C${x - k} ${y - k * 0.4} ${x - k * 0.4} ${y - k} ${x} ${y - r} Z`;
+  };
+  const shield = 'M80 12 C91 19 102 21.5 110 21.5 V48 C110 67 98 80.5 80 88 C62 80.5 50 67 50 48 V21.5 C58 21.5 69 19 80 12 Z';
+  return (
+    <svg viewBox="0 0 160 100" aria-hidden className="mx-auto block h-[100px] w-[160px] overflow-visible [@media(max-height:620px)]:h-[68px] [@media(max-height:620px)]:w-[109px]">
+      <defs>
+        <radialGradient id="pw-halo" cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0" className="[stop-color:#4C8DF6] [stop-opacity:0.28] dark:[stop-color:#8AB4F8] dark:[stop-opacity:0.22]" />
+          <stop offset="1" className="[stop-color:#4C8DF6] [stop-opacity:0] dark:[stop-color:#8AB4F8]" />
+        </radialGradient>
+        <linearGradient id="pw-shield" x1="0.2" y1="0" x2="0.8" y2="1">
+          <stop offset="0" className="[stop-color:#6AA6FF] dark:[stop-color:#8AB4F8]" />
+          <stop offset="0.55" className="[stop-color:#2F7BF0] dark:[stop-color:#4C8DF6]" />
+          <stop offset="1" className="[stop-color:#1556C2] dark:[stop-color:#1F63D6]" />
+        </linearGradient>
+        <linearGradient id="pw-sheen" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#fff" stopOpacity="0.45" />
+          <stop offset="0.5" stopColor="#fff" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient id="pw-lock" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#fff" />
+          <stop offset="1" stopColor="#DCE8FD" />
+        </linearGradient>
+        <filter id="pw-shadow" x="-40%" y="-30%" width="180%" height="180%">
+          <feDropShadow dx="0" dy="6" stdDeviation="6" floodColor="#1A5FD0" floodOpacity="0.35" />
+        </filter>
+        <clipPath id="pw-clip">
+          <path d={shield} />
+        </clipPath>
+      </defs>
+
+      {/* Halo, and rings that spread from the shield one after another
+          (globals.css pw-ripple); standing still, one faint ring. */}
+      <circle cx="80" cy="50" r="50" fill="url(#pw-halo)" />
+      {[0, 1.2, 2.4].map((delay, i) => (
+        <circle
+          key={i}
+          cx="80"
+          cy="50"
+          r={38}
+          fill="none"
+          strokeWidth="1.25"
+          vectorEffect="non-scaling-stroke"
+          className={`pw-ripple stroke-accent-500/50 dark:stroke-accent-300/60 ${i > 0 ? 'motion-reduce:hidden' : ''}`}
+          style={{ animationDelay: `${delay}s` }}
+        />
+      ))}
+
+      {/* The shield: gradient body, light from the top left, a fine inner edge. */}
+      <path d={shield} fill="url(#pw-shield)" filter="url(#pw-shadow)" />
+      <g clipPath="url(#pw-clip)">
+        <path d="M44 6 H80 V96 H44 Z" fill="url(#pw-sheen)" />
+      </g>
+      <path
+        d="M80 16.5 C90 22.5 99.5 25 106 25.3 V48 C106 64.8 95.6 76.8 80 83.6 C64.4 76.8 54 64.8 54 48 V25.3 C60.5 25 70 22.5 80 16.5 Z"
+        fill="none"
+        stroke="#fff"
+        strokeOpacity="0.28"
+        strokeWidth="1"
+      />
+
+      {/* The lock. */}
+      <path d="M72.5 46 V40.5 a7.5 7.5 0 0 1 15 0 V46" fill="none" stroke="#fff" strokeWidth="3.6" strokeLinecap="round" />
+      <rect x="68" y="45" width="24" height="19" rx="4.5" fill="url(#pw-lock)" />
+      <circle cx="80" cy="53" r="2.6" className="fill-accent-700" />
+      <rect x="78.9" y="54" width="2.2" height="5" rx="1.1" className="fill-accent-700" />
+
+      {/* Sparkles, each twinkling to its own beat (globals.css pw-twinkle). */}
+      <path d={sparkle(124, 20, 6)} className="pw-twinkle fill-accent-500 dark:fill-accent-300" />
+      <path d={sparkle(134, 34, 3)} className="pw-twinkle fill-accent-500/60 dark:fill-accent-300/60" style={{ animationDelay: '0.9s', animationDuration: '2.1s' }} />
+      <path d={sparkle(36, 70, 4)} className="pw-twinkle fill-accent-500/70 dark:fill-accent-300/70" style={{ animationDelay: '1.6s', animationDuration: '3s' }} />
+    </svg>
+  );
+}
 
 function planLabel(price: DisplayPrice): TranslationKey {
   if (price.kind === 'life') return 'paywall.planLife';
@@ -112,7 +229,13 @@ export default function Paywall({ language, request }: PaywallProps) {
     // once. If the language still differs, the server's words are shown as
     // they are — there are no others.
     if ((!current || current.paywall.plans.length === 0 || !current.paywall.content || current.paywall.content.lang !== serverTextLanguage(language)) && allowSync) {
-      await syncBilling({ force: true });
+      // Urgent: a forced sync is skipped within 20 s of the last one, and the
+      // last one is often seconds old — the popup's own open, or the language
+      // just switched. Skipped, it left the server's words in the old
+      // language under the new one's buttons (owner, 2026-12-11: English
+      // title and points over Russian plans). Asked only when the words are
+      // missing or in another language, so not on every open.
+      await syncBilling({ force: true, urgent: true });
       const again = await readInstall();
       current = again ? await readPolicy(again.id) : null;
     }
@@ -129,6 +252,12 @@ export default function Paywall({ language, request }: PaywallProps) {
   const plans = useMemo(
     () => (policy && policy !== 'loading' ? policy.paywall.plans.filter(id => policy.prices[id]) : []),
     [policy],
+  );
+  // Drawn month, year, lifetime whatever order the server lists them in; the
+  // one chosen first is still the server's default_plan.
+  const orderedPlans = useMemo(
+    () => (policy && policy !== 'loading' ? [...plans].sort((a, b) => planOrder(policy.prices[a]!) - planOrder(policy.prices[b]!)) : []),
+    [policy, plans],
   );
 
   useEffect(() => {
@@ -178,6 +307,11 @@ export default function Paywall({ language, request }: PaywallProps) {
   const finish = (result: PaywallResult) => {
     if (settled.current) return;
     settled.current = true;
+    // Left without Pro (closed, or off to a Checkout not yet paid): the iPhone
+    // banner keeps away for a day (BILLING_KEYS.backupPaywallLeftAt).
+    if (isBackupTrigger(request.trigger) && result !== 'activated') {
+      void chrome.storage.local.set({ [BILLING_KEYS.backupPaywallLeftAt]: Date.now() }).catch(() => {});
+    }
     // Closed only once the event is on disk: a popup shut right after would
     // otherwise take it along, and the funnel would show a paywall nobody left.
     // track() never throws, so this always resolves — a few milliseconds late.
@@ -190,6 +324,22 @@ export default function Paywall({ language, request }: PaywallProps) {
       // Urgent: the open already checked in seconds ago (the view and the block), and the close must not wait a day.
       if (result !== 'checkout') void syncBilling({ force: true, urgent: true });
     });
+  };
+
+  /**
+   * Privacy, Terms, Refunds: a tab of the site. In the popup the browser shuts
+   * the popup as it opens, so first what finish() would leave behind — the
+   * close on disk, the iPhone banner's day, the worker asked to send — or the
+   * funnel shows a paywall nobody left. A button, not a link: the Mac and
+   * iPhone apps open a web page only through chrome.tabs.create.
+   */
+  const openDocument = async (url: string) => {
+    if (detectHost() === 'popup' && !settled.current) {
+      if (isBackupTrigger(request.trigger)) await chrome.storage.local.set({ [BILLING_KEYS.backupPaywallLeftAt]: Date.now() }).catch(() => {});
+      await recordClose('closed');
+      await syncFromWorker().catch(() => {});
+    }
+    void chrome.tabs.create({ url });
   };
 
   /** Pro reached this install while the paywall stood open: nothing is left to buy. */
@@ -264,6 +414,12 @@ export default function Paywall({ language, request }: PaywallProps) {
   useEffect(() => {
     if (panel !== 'none' && error?.at !== 'checkout') panelRef.current?.scrollIntoView({ block: 'nearest' });
   }, [panel, sentTo, error]);
+
+  // An opened form takes the focus: it stands above the button that opened it,
+  // and the key link that opens the other one goes away when clicked.
+  useEffect(() => {
+    if (panel !== 'none') panelRef.current?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+  }, [panel]);
 
   const showPanel = (next: 'key' | 'restore') => {
     setPanel(panel === next ? 'none' : next);
@@ -367,12 +523,9 @@ export default function Paywall({ language, request }: PaywallProps) {
     return t('paywall.once', amount);
   };
 
-  const noteLine = (price: DisplayPrice): string => {
-    if (price.kind === 'life') return t('paywall.lifeNote');
-    if (price.kind === 'pass') return t('paywall.passNote');
-    if (price.interval === 'year') return t('paywall.yearNote', monthlyEquivalent(price, locale));
-    return t('paywall.monthNote');
-  };
+  /** The price on a plan's tile: by the month or the year, or the amount once. */
+  const tilePrice = (price: DisplayPrice): string => (price.kind === 'sub' ? priceLine(price) : formatPrice(price, locale));
+
 
   const trialDays = policy && policy !== 'loading' ? policy.paywall.trial_days : 0;
 
@@ -400,34 +553,39 @@ export default function Paywall({ language, request }: PaywallProps) {
       </button>
 
       <div className="min-h-0 flex-1 overflow-y-auto motion-safe:animate-[toastIn_0.2s_ease-out]">
-        <div className="relative px-5 pb-3 pt-6 text-center">
+        {/* Centred top to bottom when it all fits; scrolled from the top when not. */}
+        <div className="flex min-h-full flex-col justify-center">
+        <div className="relative px-5 pb-3 pt-6 text-center [@media(max-height:520px)]:pb-2 [@media(max-height:520px)]:pt-4">
           {/* A dot grid that fades out under the title: texture, not colour. */}
           <div
             aria-hidden
             className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle,rgba(0,0,0,0.08)_1px,transparent_1px)] [background-size:14px_14px] [mask-image:linear-gradient(to_bottom,black,transparent_85%)] dark:bg-[radial-gradient(circle,rgba(255,255,255,0.09)_1px,transparent_1px)]"
           />
-          {/* The small popup is 480px tall; there the mark gives its place to the plans. */}
+          {/* The small popup is 480px tall: there the picture gives its place to the plans; up to 620px it is drawn smaller. */}
           {/* The disc alone: on white the logo's white tile only drew an outline of nothing. */}
-          <div className="relative mx-auto mb-3 w-fit rounded-full ring-[6px] ring-accent-500/10 dark:ring-accent-500/20 [@media(max-height:520px)]:hidden" aria-hidden>
-            <Logo bare size={40} className="block" />
+          <div className="relative mb-2 [@media(max-height:480px)]:hidden">
+            <ShieldHero />
           </div>
           {/* Room for the cross: a long title must wrap before it reaches the corner. */}
           <h2
             id="paywall-title"
-            className="relative mx-auto max-w-sm text-balance px-6 text-[22px] font-semibold leading-[1.15] tracking-[-0.025em] text-neutral-900 dark:text-neutral-50"
+            className="relative mx-auto max-w-sm text-balance px-6 [word-break:auto-phrase] text-[28px] font-bold leading-[1.1] tracking-[-0.03em] text-neutral-900 dark:text-neutral-50 [@media(max-height:520px)]:text-[22px]"
           >
             {title}
           </h2>
           {/* Under the title, small: the store rating and how many use it
               (server policy social_proof; the numbers and words are its). */}
-          {content?.social && (
-            <p className="relative mt-1.5 text-xs tabular-nums text-neutral-500 dark:text-neutral-400">
-              <span aria-hidden className="text-amber-500">★</span> {content.social}
-            </p>
-          )}
-          <p className="relative mx-auto mt-2 max-w-sm text-balance text-sm leading-relaxed text-neutral-500 dark:text-neutral-400">
+          <p className="relative mx-auto mt-2.5 max-w-sm text-balance [word-break:auto-phrase] text-[15px] leading-relaxed text-neutral-500 dark:text-neutral-400 [@media(max-height:520px)]:text-[13px] [@media(max-height:520px)]:leading-snug">
             {body}
           </p>
+          {/* The store rating and how many use it, as a badge under the words
+              (server policy social_proof; the numbers and words are its). */}
+          {content?.social && (
+            <p className="relative mx-auto mt-3 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[13px] font-medium tabular-nums text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+              <Star size={15} fill="currentColor" strokeWidth={0} className="flex-shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden />
+              {content.social}
+            </p>
+          )}
           {/* The accounts the copy lacks: what the end of the trial costs, by name. */}
           {unprotectedLine && (
             <div className="relative mx-auto mt-3 max-w-sm">
@@ -460,27 +618,39 @@ export default function Paywall({ language, request }: PaywallProps) {
         {/* A column, not the width of the window: the scan page is a whole tab,
             and the side panel can be dragged as wide as one. */}
         <div className="mx-auto max-w-md px-4 pb-4">
-          {/* Three across, each under its own mark. No rules: framed above,
-              below and between, three short lines read as a table, with the
-              plan cards' borders right under it (owner, 2026-10-04); the marks
-              and the gaps separate them. The columns are 88px in the small
-              popup, and one word can be wider than that ("Неограниченное"),
-              so long words are hyphenated, or broken where no dictionary has
-              the language. Only long ones: left to itself the browser also
-              split "чис-ло" to even out a line. */}
+          {/* Three across in one tinted card, hairlines between: a mark and a
+              short title each (owner's mockup, 2026-12-11). The title is the
+              server's point title; a point without one (words an admin wrote)
+              shows its line instead. The columns are 88px in the small popup,
+              and one word can be wider than that, so long words are
+              hyphenated, or broken where no dictionary has the language. */}
           {part && part.points.length > 0 && (
-            <ul className={`mb-4 mt-1 grid gap-x-3 ${part.points.length === 1 ? 'grid-cols-1' : part.points.length === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}>
-              {part.points.map(({ icon, text }, i) => {
+            <ul
+              className={`mb-5 mt-1 grid divide-x divide-neutral-200 rounded-2xl bg-accent-50/70 py-4 rtl:divide-x-reverse dark:divide-neutral-800 dark:bg-neutral-900 [@media(max-height:520px)]:mb-3 [@media(max-height:520px)]:py-2.5 ${
+                part.points.length === 1 ? 'grid-cols-1' : part.points.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
+              }`}
+            >
+              {part.points.map(({ icon, text, title: heading }, i) => {
                 const Icon = ICONS[icon];
                 return (
-                  <li key={i} className="flex min-w-0 flex-col items-center gap-1.5 text-center text-xs leading-snug text-neutral-600 dark:text-neutral-400">
-                    <Icon size={16} strokeWidth={1.75} className="flex-shrink-0 text-accent-600 dark:text-accent-300" aria-hidden />
-                    <span className="max-w-full hyphens-auto text-balance [hyphenate-limit-chars:13_5_5] [overflow-wrap:anywhere]">{text}</span>
+                  <li key={i} className="flex min-w-0 flex-col items-center gap-1.5 px-2 text-center">
+                    <Icon size={24} className="flex-shrink-0 text-accent-600 dark:text-accent-300" />
+                    <span
+                      lang={content?.lang}
+                      className="max-w-full hyphens-auto text-balance [word-break:auto-phrase] text-sm font-semibold leading-tight text-neutral-900 [hyphenate-limit-chars:7_3_3] [overflow-wrap:anywhere] dark:text-neutral-100 [@media(max-width:359px)]:text-xs"
+                    >
+                      {heading ?? text}
+                    </span>
                   </li>
                 );
               })}
             </ul>
           )}
+
+          {/* No "How cloud backup works" link here (owner, 2026-12-11): a tab
+              opened from the popup closes it, the paywall with it, and the
+              link sat above the plans as the easiest way out. It is in
+              Settings → Backup and on the screen after backup is turned on. */}
 
           {policy === 'loading' && (
             <div className="flex justify-center py-6 text-neutral-400" aria-busy="true">
@@ -501,53 +671,77 @@ export default function Paywall({ language, request }: PaywallProps) {
             </div>
           )}
 
+          {/* The plans side by side — month, year, lifetime — the chosen one in
+              blue, the year's saving over its tile. What the chosen plan means
+              ("billed yearly", "pay once") is the one line under them. */}
           {policy && policy !== 'loading' && (
-            <div role="radiogroup" aria-labelledby="paywall-title" className="space-y-2">
-              {plans.map(id => {
-                const price = prices[id]!;
-                const active = id === selected;
-                const saving = price.kind === 'sub' && price.interval === 'year' ? yearlySaving(price, monthly) : null;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => setSelected(id)}
-                    className={`flex w-full items-center gap-3 rounded-lg border bg-white px-3.5 py-2 text-start transition-[border-color,box-shadow] dark:bg-neutral-950 ${
-                      active
-                        ? 'border-accent-600 shadow-[0_0_0_1px_#1a73e8] dark:border-accent-300 dark:shadow-[0_0_0_1px_#8AB4F8]'
-                        : 'border-neutral-200 hover:border-neutral-400 dark:border-neutral-800 dark:hover:border-neutral-600'
-                    }`}
-                  >
-                    <span
-                      aria-hidden
-                      className={`flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-full border transition-colors ${
-                        active ? 'border-accent-600 bg-accent-600 dark:border-accent-300 dark:bg-accent-300' : 'border-neutral-300 dark:border-neutral-700'
+            <>
+              <div
+                role="radiogroup"
+                aria-labelledby="paywall-title"
+                className={`grid gap-2 pt-2.5 ${orderedPlans.length === 1 ? 'grid-cols-1' : orderedPlans.length === 2 || orderedPlans.length === 4 ? 'grid-cols-2' : 'grid-cols-3'}`}
+              >
+                {orderedPlans.map(id => {
+                  const price = prices[id]!;
+                  const active = id === selected;
+                  const saving = price.kind === 'sub' && price.interval === 'year' ? yearlySaving(price, monthly) : null;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      aria-label={[t(planLabel(price)), priceLine(price), saving !== null ? t('paywall.save', saving) : ''].filter(Boolean).join(', ')}
+                      onClick={() => setSelected(id)}
+                      className={`relative flex min-w-0 flex-col items-center justify-center rounded-xl border px-1.5 pb-2.5 pt-3 text-center [@media(max-width:359px)]:px-0.5 transition-[border-color,box-shadow,background-color] ${
+                        active
+                          ? 'border-accent-600 bg-accent-50 shadow-[0_0_0_1px_#1a73e8] dark:border-accent-300 dark:bg-accent-500/15 dark:shadow-[0_0_0_1px_#8AB4F8]'
+                          : 'border-neutral-200 bg-white hover:border-neutral-400 dark:border-neutral-800 dark:bg-neutral-950 dark:hover:border-neutral-600'
                       }`}
                     >
-                      {active && <span className="h-1.5 w-1.5 rounded-full bg-white dark:bg-neutral-950" />}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <span className="text-sm font-medium text-neutral-900 dark:text-neutral-100">{t(planLabel(price))}</span>
-                        {saving !== null && (
-                          <span className="rounded-full bg-accent-50 px-1.5 py-px text-[10px] font-medium text-accent-700 dark:bg-accent-700/25 dark:text-accent-300">
-                            {t('paywall.save', saving)}
-                          </span>
-                        )}
+                      {/* The chosen one also carries a tick: outlined, not filled, it
+                          must not be taken for the blue button under it. */}
+                      {active && (
+                        <span aria-hidden className="absolute end-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-accent-600 text-white dark:bg-accent-300 dark:text-neutral-950">
+                          <Check size={11} strokeWidth={3.2} />
+                        </span>
+                      )}
+                      {saving !== null && (
+                        <span className="absolute -top-2.5 left-1/2 max-w-[calc(100%-8px)] -translate-x-1/2 truncate whitespace-nowrap rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white ring-2 ring-white dark:bg-emerald-600 dark:ring-neutral-950">
+                          {/* "ВЫГОДА 58%" is wider than a tile of the small popup: there the number alone.
+                              So everywhere for the long ones — "ÉCONOMISEZ 58 %", "RISPARMI IL 58%"
+                              lost the number to the ellipsis in the 400px popup. */}
+                          {t('paywall.save', saving).length > SAVE_MAX_CHARS ? (
+                            <span className="tabular-nums">−{saving}%</span>
+                          ) : (
+                            <>
+                              <span className="[@media(max-width:359px)]:hidden">{t('paywall.save', saving)}</span>
+                              <span className="hidden tabular-nums [@media(max-width:359px)]:inline">−{saving}%</span>
+                            </>
+                          )}
+                        </span>
+                      )}
+                      <span className={`max-w-full truncate text-[15px] font-semibold [@media(max-width:359px)]:text-[12.5px] [@media(max-width:359px)]:tracking-tight ${active ? 'text-accent-700 dark:text-accent-300' : 'text-neutral-900 dark:text-neutral-100'}`}>
+                        {t(planLabel(price))}
                       </span>
-                      <span className="block text-xs text-neutral-500 dark:text-neutral-400">
-                        {price.kind === 'sub' && trialDays > 0 ? t('paywall.trial', trialDays, priceLine(price)) : noteLine(price)}
+                      {/* In the small popup a tile is 88px: "$2.99 / month" broke in
+                          two, so there the amount alone — the plan's name says per what. */}
+                      <span className={`mt-0.5 max-w-full truncate text-xs tabular-nums [@media(max-width:359px)]:hidden ${active ? 'text-accent-700/80 dark:text-accent-300/80' : 'text-neutral-500 dark:text-neutral-400'}`}>
+                        {tilePrice(price)}
                       </span>
-                    </span>
-                    <span className="flex flex-shrink-0 flex-col items-end tabular-nums">
-                      <span className="text-sm font-medium text-neutral-900 dark:text-neutral-100">{priceLine(price)}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                      <span className={`mt-0.5 hidden max-w-full whitespace-nowrap text-[13px] font-medium tabular-nums [@media(max-width:359px)]:block ${active ? 'text-accent-700 dark:text-accent-300' : 'text-neutral-600 dark:text-neutral-300'}`}>
+                        {formatPrice(price, locale)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {/* Only a free trial gets a line under the plans; "$1.25 a month,
+                  billed yearly" went (owner, 2026-12-11). */}
+              {selectedPrice && selectedPrice.kind === 'sub' && trialDays > 0 && (
+                <p className="mt-2 text-center text-xs text-neutral-500 dark:text-neutral-400">{t('paywall.trial', trialDays, priceLine(selectedPrice))}</p>
+              )}
+            </>
           )}
 
           <div className="sticky bottom-0 -mx-4 bg-gradient-to-t from-white from-85% to-white/0 px-4 pb-3 pt-3.5 dark:from-neutral-950 dark:to-neutral-950/0">
@@ -556,10 +750,10 @@ export default function Paywall({ language, request }: PaywallProps) {
                 type="button"
                 onClick={() => void checkout()}
                 disabled={!selected || busy !== null}
-                className="flex min-h-[44px] w-full flex-wrap items-center justify-center gap-x-2 rounded-lg bg-accent-600 px-4 py-2.5 text-[15px] font-medium text-white transition-colors hover:bg-accent-700 disabled:opacity-60"
+                className="flex min-h-[48px] w-full flex-wrap items-center justify-center gap-x-2 rounded-full bg-accent-600 px-4 py-2.5 text-[15px] font-medium text-white transition-colors hover:bg-accent-700 disabled:opacity-60"
               >
                 {busy === 'checkout' && <Loader2 size={16} className="animate-spin" aria-hidden />}
-                {busy === 'checkout' ? t('paywall.opening') : t('paywall.continue')}
+                {busy === 'checkout' ? t('paywall.opening') : t('pro.get')}
                 {/* The button can be on screen while the plans are not, so it names
                     what it charges. Not with a trial: nothing is charged today, and
                     the plan row is where that is spelled out. */}
@@ -585,27 +779,6 @@ export default function Paywall({ language, request }: PaywallProps) {
 
             {failure('checkout')}
 
-          </div>
-
-          <div className="mt-1 flex flex-wrap items-center justify-center gap-x-5 gap-y-1 text-[13px]">
-            <button
-              type="button"
-              onClick={() => showPanel('key')}
-              className="flex items-center gap-1.5 text-neutral-500 transition-colors hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
-              aria-expanded={panel === 'key'}
-            >
-              <KeyRound size={14} aria-hidden />
-              {t('paywall.haveKey')}
-            </button>
-            <button
-              type="button"
-              onClick={() => showPanel('restore')}
-              className="flex items-center gap-1.5 text-neutral-500 transition-colors hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
-              aria-expanded={panel === 'restore'}
-            >
-              <Mail size={14} aria-hidden />
-              {t('paywall.restore')}
-            </button>
           </div>
 
           <div ref={panelRef}>
@@ -682,11 +855,45 @@ export default function Paywall({ language, request }: PaywallProps) {
                   </button>
                 </div>
                 {failure('restore')}
+                {/* The other way back to a purchase: the key from the letter. */}
+                <button
+                  type="button"
+                  onClick={() => showPanel('key')}
+                  className="mt-2.5 flex items-center gap-1.5 text-xs text-neutral-500 transition-colors hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
+                >
+                  <KeyRound size={13} aria-hidden />
+                  {t('paywall.haveKey')}
+                </button>
               </form>
             )}
           </div>
 
-          {content && <p className="mt-5 text-center text-[11px] leading-relaxed text-neutral-400 dark:text-neutral-500">{content.legal}</p>}
+          {/* No payment line under the links since 1.16.7 (owner, 2026-12-11):
+              the server still sends content.legal for older builds. In its
+              place the documents a purchase is made under, small. */}
+          {/* "Restore a purchase" stands with them (owner, 2026-12-11): it
+              opens the email form, and the license key is one link inside it. */}
+          <p className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-neutral-500 dark:text-neutral-400">
+            <button
+              type="button"
+              onClick={() => showPanel('restore')}
+              aria-expanded={panel === 'restore' || panel === 'key'}
+              className="underline-offset-2 hover:text-neutral-800 hover:underline dark:hover:text-neutral-200"
+            >
+              {t('paywall.restore')}
+            </button>
+            {DOCUMENTS.map(([key, url]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => void openDocument(url)}
+                className="underline-offset-2 hover:text-neutral-800 hover:underline dark:hover:text-neutral-200"
+              >
+                {t(key)}
+              </button>
+            ))}
+          </p>
+        </div>
         </div>
       </div>
     </div>

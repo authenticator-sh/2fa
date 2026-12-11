@@ -111,6 +111,7 @@ async function openAdd(page: Page): Promise<Locator> {
   await expect(fab.or(firstRun).first()).toBeVisible();
   if (await fab.isVisible()) {
     await fab.click();
+    await page.getByRole('menuitem', { name: 'Manual', exact: true }).click();
   } else {
     // The first-run guide has no + button: its "type the key" opens the same form.
     await firstRun.click();
@@ -170,7 +171,7 @@ export async function stripeApi<T = Record<string, any>>(path: string, form?: Re
 export async function openCheckout(page: Page, paywall: Locator): Promise<Record<string, any>> {
   const context = page.context();
   const before = new Set(context.pages());
-  await paywall.getByRole('button', { name: /^Continue/ }).click();
+  await paywall.getByRole('button', { name: /^Get Pro/ }).click();
   // The Checkout tab, not whatever else opens meanwhile; a refusal shows in the paywall instead.
   let tab: Page | undefined;
   await expect

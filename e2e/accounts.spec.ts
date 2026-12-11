@@ -618,3 +618,65 @@ test("an account's own QR code is its otpauth:// link, from the menu and from Ed
   await expect(sheet).toBeHidden();
   await expect(edit).toBeVisible();
 });
+
+// 11 Dec 2026, owner's ask: the + asks "QR code or by hand?" first, and the
+// form opens on the tab picked, instead of always on the QR one.
+test('the + button asks QR code or manual (or a file, or links), and the form opens on that tab', async ({ context, extensionId }) => {
+  const page = await openPage(context, extensionId, 'popup.html');
+  const fab = page.getByRole('button', { name: 'Add Account', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Add Account' });
+
+  // The first-run chooser has the + too, with every way in: the form's two
+  // tabs, then a file and a list of links.
+  await expect(page.getByRole('button', { name: 'I have a secret key' })).toBeVisible();
+  if (process.env.E2E_SHOT) {
+    // A popup is as tall as its page: shoot it at that height, where a fixed
+    // button would meet the footer.
+    const height = await page.evaluate(() => document.getElementById('root')!.getBoundingClientRect().height);
+    await page.setViewportSize({ width: 400, height: Math.ceil(height) });
+  }
+  await fab.click();
+  await expect(page.getByRole('menuitem')).toHaveText(['QR Code', 'Manual', 'Import a file', 'Paste otpauth:// links']);
+  if (process.env.E2E_SHOT) {
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: process.env.E2E_SHOT });
+  }
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toBeHidden();
+
+  await addAccountByHand(page, 'first@example.com');
+
+  await fab.click();
+  await expect(fab).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByRole('menu')).toBeVisible();
+  // Opened by the mouse, nothing in it is lit up: the focus on the first item
+  // is for the arrow keys, and only a keyboard user is shown it.
+  const qrItem = page.getByRole('menuitem', { name: 'QR Code', exact: true });
+  await expect(qrItem).toBeFocused();
+  await expect(qrItem).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await page.getByRole('menuitem', { name: 'Manual', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Manual', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(dialog.getByLabel('Secret Key')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Back' }).click();
+  await expect(dialog).toBeHidden();
+
+  await fab.click();
+  await page.getByRole('menuitem', { name: 'QR Code', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'QR Code', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(dialog.getByLabel('Secret Key')).toHaveCount(0);
+
+  // Escape closes the menu without opening the form, and focus goes back to the +.
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await fab.click();
+  await expect(page.getByRole('menu')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toBeHidden();
+  await expect(dialog).toBeHidden();
+  await expect(fab).toBeFocused();
+
+  // Opened from the keyboard, the item the arrows are on is shown.
+  await page.keyboard.press('Enter');
+  await expect(qrItem).toBeFocused();
+  await expect(qrItem).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+});

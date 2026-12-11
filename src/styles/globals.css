@@ -331,6 +331,31 @@
   to { opacity: 1; transform: translateY(0); }
 }
 
+/* The paywall's shield (Paywall.tsx ShieldHero): rings that spread from it and
+   fade, and sparkles that twinkle. Slow and faint — a sign of life, not a
+   show. Only with motion allowed; without it the rings and sparkles stand
+   still, as drawn. */
+@keyframes pwRipple {
+  from { transform: scale(0.72); opacity: 0.9; }
+  to { transform: scale(1.5); opacity: 0; }
+}
+@keyframes pwTwinkle {
+  0%, 100% { transform: scale(1) rotate(0deg); opacity: 1; }
+  50% { transform: scale(0.45) rotate(45deg); opacity: 0.35; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pw-ripple {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: pwRipple 3.6s cubic-bezier(0.2, 0.6, 0.35, 1) infinite backwards;
+  }
+  .pw-twinkle {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: pwTwinkle 2.6s ease-in-out infinite;
+  }
+}
+
 /* Entrances, short enough to read as the thing arriving rather than as a wait:
    120–180 ms, only on the way in — nothing has to stay mounted to animate out.
    Filled `backwards`, not `both`: a filled last frame stays on the element as

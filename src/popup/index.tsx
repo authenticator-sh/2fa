@@ -3,11 +3,13 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { preloadServerBanners } from '@/components/ServerBanner';
+import { preloadCodeTip } from '@/components/CodeRejectedTip';
 import '../styles/globals.css';
 
 // Alongside the accounts, not after them: a banner over the list shows only if
 // it is ready by the list's first frame (ServerBanner).
 preloadServerBanners();
+preloadCodeTip();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

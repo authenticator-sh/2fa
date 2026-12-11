@@ -127,4 +127,6 @@ export const WHATS_NEW: Record<string, UpdateHighlightKey[]> = {
   // account. A modal for everyone would announce what the other nine never get.
   // 1.16.6 is quiet for the same reason: it only changes where that test's
   // installs are offered the trial.
+  // 1.16.7 is quiet too: a new Pro paywall and the header's cloud for a backup
+  // that is off — selling, not news; the cloud is switched by the server.
 };

@@ -111,7 +111,6 @@ export function ProSettings({ language }: ProSettingsProps) {
     }
   };
 
-  const unlimitedFree = !entitlement && (!policy || policy.free_limit === null);
   // An App Store edition's way back to a purchase, beside the key.
   const storeRestore = getStoreRestore();
 
@@ -202,7 +201,9 @@ export function ProSettings({ language }: ProSettingsProps) {
 
   return (
     <SettingsSection title={t('pro.title')}>
-      <SettingRow label={status} hint={unlimitedFree ? t('pro.supportHint') : undefined}>
+      {/* Without a limit the row is just "Support the project" — no sentence
+          explaining that there is no limit (owner, 2026-12-11). */}
+      <SettingRow label={status}>
         {/* Opening Checkout is not paying, and closing its tab tells us nothing,
             so no word on the payment ("waiting for it to be confirmed" read as
             wrong to someone who had just closed it): the way back to Checkout,
@@ -235,7 +236,7 @@ export function ProSettings({ language }: ProSettingsProps) {
             onClick={() => void openPaywall({ trigger: 'settings' })}
             className={settingsButton.primary}
           >
-            {unlimitedFree ? t('pro.support') : t('pro.get')}
+            {t('pro.get')}
           </button>
           {storeRestore && (
             <button
