@@ -1088,10 +1088,21 @@ test('a new profile restored with the license key gets the accounts, and Pro wit
   expect(state.backups).toHaveLength(1);
 
   // A new profile: nothing of the first one is here — no install, no license, no accounts, no code.
-  await page.evaluate(async () => {
-    await chrome.storage.local.clear();
-    await chrome.storage.sync.clear();
-  });
+  // Both areas until both stay empty of it: with one cleared and the other not
+  // yet, the popup still open on it may copy the backup code back across (the
+  // code travels between this browser and Chrome sync), which on a slow runner
+  // it did — and the "new profile" then held the old code.
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        await chrome.storage.sync.clear();
+        await chrome.storage.local.clear();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const [local, sync] = await Promise.all([chrome.storage.local.get(['cloudBackupCode', 'billingEntitlement']), chrome.storage.sync.get(null)]);
+        return Object.keys(local).length + Object.keys(sync).length;
+      })
+    )
+    .toBe(0);
   await page.reload();
   await syncNow(page);
   await expect(cards(page)).toHaveCount(0);
