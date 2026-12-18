@@ -71,6 +71,15 @@ export const EVENT_NAMES = [
   'backup_trial_fail',
   'backup_ending_view',
   'backup_ending_close',
+  // The bubble under the header's orange cloud (BackupTip): shown — `accounts`
+  // as a bucket, `nth` time —, clicked, or gone (`how` timeout/close/away).
+  'backup_tip_view',
+  'backup_tip_click',
+  'backup_tip_close',
+  // The iPhone app asked iOS for its App Store rating sheet (mobile/src/ios.ts):
+  // `via` open/copy, `days` of use counted, `again` after an earlier ask.
+  // iOS alone decides whether the sheet shows; the answer never reaches us.
+  'rating_ask',
 ] as const;
 
 export type EventName = (typeof EVENT_NAMES)[number];

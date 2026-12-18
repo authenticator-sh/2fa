@@ -25,7 +25,7 @@ import { LockScreen } from '@/components/LockScreen';
 import { VaultPrompt } from '@/components/VaultPrompt';
 import { VaultSettings } from '@/components/VaultSettings';
 import { VaultSetupModal } from '@/components/VaultSetupModal';
-import { EmptyStateGuide, type GuidePath } from '@/components/EmptyStateGuide';
+import { EmptyStateGuide, keepGuidePath, keptGuidePath, type GuidePath } from '@/components/EmptyStateGuide';
 import { AccountsUnavailable } from '@/components/AccountsUnavailable';
 import { RestoreBackups, RestoreOffer } from '@/components/RestoreBackups';
 import { CloudBackupSettings } from '@/components/CloudBackupSettings';
@@ -90,7 +90,7 @@ import { recordOpen, shouldShowReviewPrompt, snoozeReviewPrompt } from '@/utils/
 import { clearUpdateBadge } from '@/utils/update-badge';
 import { readActiveGroup, rememberActiveGroup, forgetActiveGroup } from '@/utils/active-group';
 import { helpUrl } from '@/utils/links';
-import { parseQRCode, generateRandomColor, qrFailureKey, qrFailureKind } from '@/utils/qr-parser';
+import { parseQRCode, generateRandomColor, qrFailureKey, qrFailureKind, qrFailureMessage } from '@/utils/qr-parser';
 import { saveErrorMessage } from '@/utils/save-error';
 import { decodeQrFromImage } from '@/utils/qr-decode';
 import { cleanSecret, isSteamAccount, loadTimeOffset, tryGenerateTOTP } from '@/utils/totp';
@@ -223,7 +223,10 @@ function App() {
   const settingsScrollRef = useRef<HTMLDivElement>(null);
   // Which branch of the first-run guide is open. Lives here, not in the guide,
   // because the header names it and holds the way back, as it does for Settings.
-  const [openGuidePath, setOpenGuidePath] = useState<GuidePath | null>(null);
+  // Opens on the branch picked within the last hour (keptGuidePath): its steps
+  // send people to the site, and that closes the popup.
+  const [openGuidePath, setOpenGuidePath] = useState<GuidePath | null>(() => keptGuidePath());
+  const restoredGuidePath = useRef(openGuidePath?.id ?? null);
   const [timeOffsetSec, setTimeOffsetSec] = useState<number | null>(null);
   // Separate from the banner's state on purpose: the banner appears only for a
   // measured, uncorrected-looking clock, while this carries all three outcomes
@@ -837,6 +840,22 @@ function App() {
   useEffect(() => {
     if (accounts.length > 0) setOpenGuidePath(null);
   }, [accounts.length]);
+
+  // Kept across the popup closing for an hour, and forgotten the moment it is
+  // left or an account is in (keepGuidePath). Only once the list is known: an
+  // install with accounts that still holds an old pick forgets it here too.
+  useEffect(() => {
+    if (listView === 'loading') return;
+    keepGuidePath(listView === 'empty' ? openGuidePath : null);
+  }, [openGuidePath, listView]);
+
+  // A branch brought back on opening, once it is really what is on screen:
+  // `<id>_back`, so the steps' later `_go` can be told from a first reading.
+  useEffect(() => {
+    if (!guidePath || guidePath.id !== restoredGuidePath.current) return;
+    restoredGuidePath.current = null;
+    void reportAddStep('guide', `${guidePath.id}_back`);
+  }, [guidePath]);
 
   // Pinning a duplicate on top only pays off when the list is long enough to
   // scroll; with few accounts the badge highlight in the list is enough.
@@ -1508,7 +1527,8 @@ function App() {
       void reportAddFail(flow, 'limit');
       return;
     }
-    if (outcome.kind === 'error' || !outcome.added) void reportAddFail(flow, outcome.kind === 'error' ? 'links_error' : 'links_nothing_added');
+    if (outcome.kind === 'error') void reportAddFail(flow, 'links_error', outcome.failKind);
+    else if (!outcome.added) void reportAddFail(flow, 'links_nothing_added');
     if (outcome.added !== undefined) {
       await markBackupDone((await getAccounts()).length);
       setShowBackupReminder(false);
@@ -1624,7 +1644,7 @@ function App() {
     }
     if (!parsed) {
       void reportAddFail('import', reasonOfKey(qrFailureKey(text)), qrFailureKind(text));
-      toast('error', t(qrFailureKey(text)));
+      toast('error', qrFailureMessage(t, text, qrFailureKey(text)));
       return;
     }
 
@@ -2021,6 +2041,13 @@ function App() {
     if (vault.enabled === false || (vault.enabled === true && !vault.locked)) void settleHeldAdd();
   }, [vault.enabled, vault.locked, settleHeldAdd]);
 
+  // An unlock after a check-in that went out locked: the server gets the
+  // number of accounts now (sync.ts `countless`; a no-op otherwise). Before the
+  // first check-in of this open, that one does it.
+  useEffect(() => {
+    if (vault.enabled === true && vault.locked === false && firstBillingSyncDone.current) void syncBilling();
+  }, [vault.enabled, vault.locked]);
+
   // The daily billing check-in, after the list is on screen — never before it.
   // A purchase started from this install is looked for on every open for a
   // day, and again whenever this page comes back into view: in the side panel
@@ -2308,7 +2335,17 @@ function App() {
             {/* Cloud backup's state, there only while it is on here: a tick
                 when synced, like Google Authenticator's cloud. Opens Settings
                 at cloud backup. */}
-            {!guidePath && <CloudSyncIndicator language={language} onOpen={openCloudBackup} hasAccounts={accounts.length > 0} onShown={setHeaderCloudShown} expected={headerCloudShown} />}
+            {!guidePath && (
+              <CloudSyncIndicator
+                language={language}
+                onOpen={openCloudBackup}
+                hasAccounts={accounts.length > 0}
+                accountCount={accounts.length}
+                tipAllowed={!showSettings && !paywallOpen && !backupOfferOpen && !showVaultSetup && !showTransfer}
+                onShown={setHeaderCloudShown}
+                expected={headerCloudShown}
+              />
+            )}
             {!guidePath && (
               <NotificationBell language={language} offersVault={offersVault} onVault={() => setShowVaultSetup(true)} />
             )}

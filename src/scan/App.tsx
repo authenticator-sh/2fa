@@ -34,7 +34,7 @@ import { appearanceClass, cachedAppearance, readUiStyle, rememberAppearance, UI_
 import { addMultipleAccounts } from '@/utils/storage';
 import { readActiveGroup } from '@/utils/active-group';
 import { noteVaultActivity, VaultLockedError } from '@/utils/vault';
-import { foreignQrKind, generateRandomColor, isAuthenticatorQR, parseQRCode, qrFailureKey } from '@/utils/qr-parser';
+import { foreignQrKind, generateRandomColor, isAuthenticatorQR, parseQRCode, qrFailureKey, qrFailureMessage } from '@/utils/qr-parser';
 import { decodeQrFromImage } from '@/utils/qr-decode';
 import { toast } from '@/utils/ui-feedback';
 import { cleanSecret } from '@/utils/totp';
@@ -141,6 +141,12 @@ export default function App({ embedded }: { embedded?: EmbeddedScanner }) {
 
   // The browser's question is still up: after a moment it is worth pointing at.
   const [slowStart, setSlowStart] = useState(false);
+  // Chrome has not been answered about the camera yet, so its question is
+  // coming: say what to press at once. The 1.2 s wait above is for a camera
+  // already allowed, where a hint would only flash; people who closed the
+  // question (camera_dismissed, ~370 in five days after 1.16.7) mostly did it
+  // before that wait was over.
+  const [askExpected, setAskExpected] = useState(false);
   useEffect(() => {
     setSlowStart(false);
     if (status.kind !== 'starting') return;
@@ -419,6 +425,14 @@ export default function App({ embedded }: { embedded?: EmbeddedScanner }) {
     stopCamera();
 
     setStatus({ kind: 'starting' });
+    setAskExpected(false);
+    // Not awaited: the question must not wait for this answer.
+    if (!embedded && navigator.permissions?.query) {
+      navigator.permissions.query({ name: 'camera' as PermissionName }).then(
+        (permission) => setAskExpected(permission.state === 'prompt'),
+        () => {}
+      );
+    }
     handledRef.current = false;
 
     // This run's ticket. Everything below happens after at least one await —
@@ -659,7 +673,7 @@ export default function App({ embedded }: { embedded?: EmbeddedScanner }) {
           // expecting a live camera loop — which its early return in the
           // camera path keeps running, but this path froze. Restart it.
           void reportAddFail('camera', 'image_not_otpauth', foreignQrKind(text));
-          toast('error', tRef.current('addAccount.errorInvalidQR'));
+          toast('error', qrFailureMessage(tRef.current, text, 'addAccount.errorInvalidQR'));
           // Back to the camera only if it was the camera that was running.
           if (imageModeRef.current) handledRef.current = false;
           else start();
@@ -1037,13 +1051,13 @@ export default function App({ embedded }: { embedded?: EmbeddedScanner }) {
               {/* Plain text on purpose: with an icon in front it read as a
                   third button — same layout as the two real ones below it —
                   and it did nothing when clicked. */}
-              {status.kind === 'starting' && slowStart && !embedded && (
+              {status.kind === 'starting' && (slowStart || askExpected) && !embedded && (
                 <div className="mt-4">
                   <PromptMock allow={t('scan.allowLabel')} />
                 </div>
               )}
               <p className="mt-4 text-center text-sm text-gray-600 dark:text-gray-400">
-                {status.kind === 'starting' ? (slowStart ? t('scan.waitingHint') : t('scan.starting')) : t('scan.hint')}
+                {status.kind === 'starting' ? (slowStart || askExpected ? t('scan.waitingHint') : t('scan.starting')) : t('scan.hint')}
               </p>
 
               <div className="mt-3">{renderUpload(false)}</div>

@@ -3,7 +3,7 @@ import { Upload, Monitor, Loader2, Camera, ChevronDown, KeyRound, Smartphone, Gl
 import { QR_ANSWER_ROW, QrAnswerFold } from './QrAnswerRow';
 import type { Account } from '@/types';
 import { validateSecret, cleanSecret, secretProblem, secretCharsKind, isUsableSecret } from '@/utils/totp';
-import { parseQRCode, parseOTPAuthURL, generateRandomColor, qrFailureKey, qrFailureKind, UnsupportedOTPTypeError } from '@/utils/qr-parser';
+import { parseQRCode, parseOTPAuthURL, generateRandomColor, qrFailureKey, qrFailureKind, qrFailureMessage, UnsupportedOTPTypeError } from '@/utils/qr-parser';
 import { saveErrorMessage } from '@/utils/save-error';
 import { captureCurrentTab } from '@/utils/screen-capture';
 import { decodeQrFromImage } from '@/utils/qr-decode';
@@ -122,8 +122,8 @@ export function AddAccountModal({ onClose, onAdd, language, groups = [], default
   }, []);
 
   /** Shows a refusal and reports which one it was. */
-  const fail = (flow: 'manual' | 'qr', key: Parameters<typeof t>[0], kind?: string) => {
-    setError(t(key));
+  const fail = (flow: 'manual' | 'qr', key: Parameters<typeof t>[0], kind?: string, message?: string) => {
+    setError(message ?? t(key));
     void reportAddFail(flow, reasonOfKey(key), kind);
   };
 
@@ -189,16 +189,22 @@ export function AddAccountModal({ onClose, onAdd, language, groups = [], default
 
     if (!validateSecret(usableSecret)) {
       const problem = secretProblem(usableSecret);
+      const kind = problem === 'chars' ? secretCharsKind(usableSecret) : undefined;
       fail(
         'manual',
         problem === 'code'
           ? 'addAccount.errorSecretIsCode'
           : problem === 'short'
             ? 'addAccount.errorSecretShort'
-            : problem === 'chars'
-              ? 'addAccount.errorSecretChars'
-              : 'addAccount.errorInvalidSecret',
-        problem === 'chars' ? secretCharsKind(usableSecret) : undefined
+            : kind === 'link_web'
+              // A web address (72 people in 1.16.7's first five days): the
+              // letters-and-digits sentence told them nothing about where the
+              // key is.
+              ? 'addAccount.errorSecretWebLink'
+              : problem === 'chars'
+                ? 'addAccount.errorSecretChars'
+                : 'addAccount.errorInvalidSecret',
+        kind
       );
       pointAt('secret');
       return;
@@ -466,7 +472,7 @@ export function AddAccountModal({ onClose, onAdd, language, groups = [], default
         // the extension's own chrome.
         console.error('Failed to parse QR code (content withheld)');
         // Ours but unreadable says so; "invalid QR" is for everything else.
-        fail('qr', qrFailureKey(result), qrFailureKind(result));
+        fail('qr', qrFailureKey(result), qrFailureKind(result), qrFailureMessage(t, result, qrFailureKey(result)));
       }
     } catch (err) {
       console.error('QR scan error:', err);
@@ -642,7 +648,7 @@ export function AddAccountModal({ onClose, onAdd, language, groups = [], default
 
               <div>
                 <label htmlFor={`${ids}-secret`} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">
-                  {t('addAccount.secretKey')}
+                  {t('addAccount.secretKeyNotCode')}
                 </label>
                 <input
                   id={`${ids}-secret`}

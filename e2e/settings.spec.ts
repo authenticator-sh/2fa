@@ -20,7 +20,7 @@ test('Settings opens on General, and each of the four tabs shows its own section
   // One thing from every card, by the tab it belongs to.
   const places = {
     General: [page.getByRole('combobox', { name: 'Language' }), text('Style'), heading('Account list'), text('Open as'), text('Popup size'), text('Device clock')],
-    Security: [text('Password protection'), page.getByRole('switch', { name: 'Warn about look-alike sites' })],
+    Security: [text('Password protection'), page.getByRole('switch', { name: 'Phishing protection' })],
     Backup: [
       page.getByRole('button', { name: 'Export', exact: true }),
       text('Automatic copies'),

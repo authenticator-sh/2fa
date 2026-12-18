@@ -1,6 +1,6 @@
 {
   "name": "authenticator-extension",
-  "version": "1.16.7",
+  "version": "1.16.8",
   "description": "Modern Authenticator Chrome Extension",
   "type": "module",
   "scripts": {

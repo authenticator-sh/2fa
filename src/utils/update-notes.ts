@@ -129,4 +129,6 @@ export const WHATS_NEW: Record<string, UpdateHighlightKey[]> = {
   // installs are offered the trial.
   // 1.16.7 is quiet too: a new Pro paywall and the header's cloud for a backup
   // that is off — selling, not news; the cloud is switched by the server.
+  // 1.16.8 is quiet as well: the bubble under that cloud (off until the server
+  // turns it on), a renamed switch, and clearer words where adding fails.
 };

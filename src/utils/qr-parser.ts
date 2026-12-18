@@ -560,6 +560,36 @@ export function foreignQrKind(text: string): ForeignQrKind {
   return 'text';
 }
 
+/**
+ * The site a refused QR opens, to say back to the person: its host, or null
+ * when the code is not a plain web address (`web` or `web_store` — never
+ * `web_key`, whose address may carry a secret).
+ *
+ * Web addresses were 7 in 10 of refused QRs (17–24 Nov 2026) and the person
+ * typically scanned the same code again (2.6 tries each, 11–18 Dec): "not an
+ * authenticator setup code" did not say which code they had. The host only,
+ * as the browser itself shows it — punycode for a non-Latin name, so no
+ * look-alike letters — and only on screen: it is never stored or sent.
+ * Capped, because whoever printed the QR chose it.
+ */
+export function qrSiteHost(text: string): string | null {
+  const kind = foreignQrKind(text);
+  if (kind !== 'web' && kind !== 'web_store') return null;
+  try {
+    const host = new URL(String(text).trim()).hostname.toLowerCase().replace(/^www\./, '');
+    return /^[a-z0-9.-]{1,64}$/.test(host) && host.includes('.') ? host : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The words for a refused QR: the site it opens when it is a web address, else `key`'s. */
+export function qrFailureMessage(t: (key: TranslationKey, ...args: (string | number)[]) => string, text: string, key: TranslationKey): string {
+  const host = key === 'addAccount.errorInvalidQR' ? qrSiteHost(text) : null;
+  // Isolated, so a right-to-left sentence does not reorder the dots of the name.
+  return host ? t('addAccount.errorQrWebSite', `⁨${host}⁩`) : t(key);
+}
+
 /** The `kind` to report beside a QR refusal: what the code was, when it was not one of ours. */
 export function qrFailureKind(text: string): ForeignQrKind | undefined {
   return isAuthenticatorQR(text) ? undefined : foreignQrKind(text);

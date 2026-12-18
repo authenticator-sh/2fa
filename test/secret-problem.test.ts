@@ -53,4 +53,16 @@ export async function run(): Promise<void> {
   check('upper case is still a link', only(`x OTPAUTH://TOTP/a?secret=JBSWY3DPEHPK3PXP`) === 'OTPAUTH://TOTP/a?secret=JBSWY3DPEHPK3PXP');
   check('two links are two, joined by a space or by nothing', otpauthLinksIn(`${LINK} ${LINK}`).length === 2 && otpauthLinksIn(`${LINK}${LINK}`).length === 2);
   check('a migration link is found too', only('otpauth-migration://offline?data=CgoKBUhlbGxv') === 'otpauth-migration://offline?data=CgoKBUhlbGxv');
+
+  // What a paste that added nothing was: the kind beside links_error, never the text.
+  const { linksFailKind, planURIImport } = await import('@/utils/uri-import');
+  const kindOf = (text: string) => linksFailKind(text, planURIImport(text));
+  check('a broken otpauth link is "otpauth_bad"', kindOf('otpauth://totp/a?secret=') === 'otpauth_bad');
+  check('a broken migration link is "migration_bad"', kindOf('otpauth-migration://offline?data=%%%') === 'migration_bad');
+  check('a counter-based link is "hotp"', kindOf('otpauth://hotp/a?secret=JBSWY3DPEHPK3PXP&counter=1') === 'hotp');
+  check('a bare key is "key"', kindOf('JBSW Y3DP EHPK 3PXP') === 'key');
+  check('a 6-digit code is "code"', kindOf('123 456') === 'code');
+  check('a web address is "web"', kindOf('https://github.com/settings/security') === 'web');
+  check('JSON is "json"', kindOf('{"entries": []}') === 'json');
+  check('anything else is "text"', kindOf('my github account') === 'text');
 }

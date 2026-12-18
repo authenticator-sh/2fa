@@ -92,8 +92,11 @@ export interface Policy {
     content: PaywallContent | null;
   };
   prices: Record<string, DisplayPrice>;
-  /** backup_icon: the orange cloud in the header while cloud backup is off (components/CloudSyncIndicator.tsx). */
-  ui: { pro_in_settings: boolean; import_partial: boolean; import_free: boolean; backup_icon: boolean };
+  /**
+   * backup_icon: the orange cloud in the header while cloud backup is off (components/CloudSyncIndicator.tsx).
+   * backup_tip: with it, a bubble under that cloud saying what it means, a few times (components/BackupTip.tsx).
+   */
+  ui: { pro_in_settings: boolean; import_partial: boolean; import_free: boolean; backup_icon: boolean; backup_tip: boolean };
   /** The banners the server sets (billing/banner.ts), at most one per place; empty = none. */
   banners: Banner[];
   /** The notifications behind the bell (billing/notices.ts), newest first; empty = none, and no bell. */

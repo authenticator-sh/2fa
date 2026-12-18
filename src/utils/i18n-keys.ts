@@ -18,6 +18,9 @@ type TranslationKeys = {
   'cloudSync.syncing': string;
   'cloudSync.problem': string;
   'cloudSync.off': string;
+  // The bubble under the orange cloud (BackupTip): with the count, for many accounts; without it.
+  'cloudSync.tipMany': string;
+  'cloudSync.tipFew': string;
 
   // Search
   'search.placeholder': string;
@@ -155,6 +158,8 @@ type TranslationKeys = {
   'addAccount.errorNameRequired': string;
   'addAccount.errorInvalidSecret': string;
   'addAccount.errorInvalidQR': string;
+  // A QR that is a web address: the site it opens, said back ({0} = its host).
+  'addAccount.errorQrWebSite': string;
   /** Microsoft's own setup QR (phonefactor://): only its app reads it; the page offers another one behind a link */
   'addAccount.errorMicrosoftQr': string;
   'addAccount.errorHotp': string;
@@ -169,6 +174,7 @@ type TranslationKeys = {
   'addAccount.errorNameMissing': string;
   'addAccount.errorSecretMissing': string;
   'addAccount.errorSecretIsCode': string;
+  'addAccount.errorSecretWebLink': string;
   'addAccount.errorSecretShort': string;
   'addAccount.errorSecretChars': string;
   'addAccount.errorNoQrScreen': string;
@@ -218,6 +224,7 @@ type TranslationKeys = {
   'addAccount.issuer': string;
   'addAccount.issuerPlaceholder': string;
   'addAccount.secretKey': string;
+  'addAccount.secretKeyNotCode': string;
   'addAccount.secretKeyPlaceholder': string;
   'addAccount.advanced': string;
   'addAccount.algorithm': string;

@@ -134,6 +134,50 @@ function hasSteps(row: GuideRow | GuidePath): row is GuidePath {
   return 'steps' in row;
 }
 
+/**
+ * The branch that was open when the popup last closed, for an hour.
+ *
+ * Its steps send people away from the popup ("in the site's security
+ * settings, turn on 2FA… then press Scan QR from screen"), and a click on the
+ * page closes a Chrome popup. Before this, they came back with the QR on
+ * screen to the four rows again, the steps and their button gone (1.16.7,
+ * 11–16 Dec: of 2,906 first picks of "turning 2FA on", 58 % added an account,
+ * against 82–87 % for the rows that never leave the popup). An hour, not
+ * longer: a branch met again the next day is no longer the task in hand.
+ * localStorage, not chrome.storage, so the first frame is already the branch.
+ * The host's own row (Mac, iPhone) is not kept: it is built at run time.
+ */
+const KEPT_PATH_KEY = 'onboardingPath';
+const KEPT_PATH_MS = 60 * 60 * 1000;
+
+export function keptGuidePath(now = Date.now()): GuidePath | null {
+  try {
+    const kept = JSON.parse(localStorage.getItem(KEPT_PATH_KEY) ?? 'null') as { id?: unknown; at?: unknown } | null;
+    if (!kept || typeof kept.at !== 'number' || kept.at > now || now - kept.at > KEPT_PATH_MS) return null;
+    const all: Array<GuideRow | GuidePath> = [...PATHS, ASKED];
+    const path = all.find(row => row.id === kept.id);
+    return path && hasSteps(path) ? path : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps the open branch for keptGuidePath, from when it was picked; null forgets it. */
+export function keepGuidePath(path: GuidePath | null, now = Date.now()): void {
+  try {
+    if (!path || path.id === 'host') {
+      localStorage.removeItem(KEPT_PATH_KEY);
+      return;
+    }
+    const kept = JSON.parse(localStorage.getItem(KEPT_PATH_KEY) ?? 'null') as { id?: unknown } | null;
+    // The same branch brought back: its hour still runs from the pick.
+    if (kept?.id === path.id && keptGuidePath(now)?.id === path.id) return;
+    localStorage.setItem(KEPT_PATH_KEY, JSON.stringify({ id: path.id, at: now }));
+  } catch {
+    // A page without localStorage: the branch lives as long as the popup.
+  }
+}
+
 interface EmptyStateGuideProps {
   language: Language;
   /**

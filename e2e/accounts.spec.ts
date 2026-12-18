@@ -205,6 +205,23 @@ test("Microsoft's own QR is refused with the way to the other one", async ({ con
   if (process.env.E2E_SHOT) await page.screenshot({ path: process.env.E2E_SHOT });
 });
 
+// A QR that is a web address says which site it opens, so the person sees it
+// is not the code they meant (2.6 tries each on the same one, 11–18 Dec).
+test('a picture of a QR with a web address names the site it opens', async ({ context, extensionId }) => {
+  await context.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('none', 'NotFoundError'));
+  });
+  const page = await openPage(context, extensionId, 'scan.html?mode=image');
+  const qr = qrcode(0, 'M');
+  qr.addData('https://www.example.org/login/qr?session=123');
+  qr.make();
+  const gif = Buffer.from(qr.createDataURL(6, 12).split(',')[1], 'base64');
+  await page.locator('input[type="file"]').setInputFiles({ name: 'login.gif', mimeType: 'image/gif', buffer: gif });
+
+  await expect(page.getByText(/This QR code opens the website .?example\.org.? — it doesn’t set up 2FA/)).toBeVisible();
+  await expect(page.getByText(/session=123/)).toHaveCount(0);
+});
+
 test('"turning on 2FA" ends in the scan, with the key form beside it', async ({ context, extensionId }) => {
   const page = await openPage(context, extensionId, 'popup.html');
 
@@ -214,6 +231,47 @@ test('"turning on 2FA" ends in the scan, with the key form beside it', async ({ 
   await page.getByRole('button', { name: 'No QR code? Type the key instead' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add Account' });
   await expect(dialog.getByRole('button', { name: 'Manual', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});
+
+// Its steps send people to the site, and a click there closes the popup: on
+// opening it again within the hour they find the steps, not the question.
+test('the picked branch is still open when the popup opens again, for an hour, until left or an account is in', async ({ context, extensionId }) => {
+  const page = await openPage(context, extensionId, 'popup.html');
+  const chooser = page.getByRole('button', { name: "I'm turning on 2FA for a site" });
+  const scan = page.getByRole('button', { name: 'Scan QR from screen', exact: true });
+
+  await chooser.click();
+  await expect(scan).toBeVisible();
+  await page.reload();
+  await expect(scan).toBeVisible();
+  await expect(chooser).toHaveCount(0);
+
+  // Back is the end of it: the question again, also after reopening.
+  await page.getByText('Back', { exact: true }).click();
+  await expect(chooser).toBeVisible();
+  await page.reload();
+  await expect(chooser).toBeVisible();
+
+  // An hour on, the question again.
+  await chooser.click();
+  await expect(scan).toBeVisible();
+  await page.evaluate(() => {
+    const kept = JSON.parse(localStorage.getItem('onboardingPath') ?? '{}');
+    localStorage.setItem('onboardingPath', JSON.stringify({ ...kept, at: Date.now() - 61 * 60 * 1000 }));
+  });
+  await page.reload();
+  await expect(chooser).toBeVisible();
+
+  // An account in: forgotten, so a list emptied later starts from the question.
+  await chooser.click();
+  await expect(scan).toBeVisible();
+  await page.getByRole('button', { name: 'No QR code? Type the key instead' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add Account' });
+  await dialog.getByLabel('Account Name').fill('kept@example.com');
+  await dialog.getByLabel('Secret Key').fill(SECRET);
+  await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(cards(page)).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('onboardingPath'))).toBeNull();
 });
 
 test('a site asking for a code nobody set up has its own way in', async ({ context, extensionId }) => {
@@ -327,6 +385,22 @@ test('two links pasted into the key field are sent to the paste box, not refused
     .fill(`otpauth://totp/a@example.com?secret=${SECRET} otpauth://totp/b@example.com?secret=${otherSecret(1)}`);
 
   await expect(dialog.getByRole('alert')).toContainText('Paste links');
+});
+
+// 1.16.7's first five days: 72 people put a web address in the key field and
+// were told which letters a key may have.
+test('a web address in the key field is named as one, with where the key is', async ({ context, extensionId }) => {
+  const page = await openPage(context, extensionId, 'popup.html');
+
+  await page.getByRole('button', { name: 'I have a secret key' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add Account' });
+  await expect(dialog.getByText('Secret Key (not the 6-digit code)')).toBeVisible();
+  await dialog.getByLabel('Account Name').fill('me@example.com');
+  await dialog.getByLabel('Secret Key').fill('https://github.com/settings/security');
+  await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+
+  await expect(dialog.getByRole('alert')).toContainText("That's a website address, not a key.");
+  await expect(cards(page)).toHaveCount(0);
 });
 
 test("a group's chip renames or deletes the group from its right-click menu, and the accounts stay", async ({

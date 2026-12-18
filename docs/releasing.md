@@ -152,6 +152,25 @@ check. Say in the body that the store rollout follows separately, so someone
 seeing this version here and an older one in their browser reads it as a review
 queue rather than a broken update.
 
+## 7. VirusTotal, once the store serves it
+
+When the new version is live in the Web Store (not on submit: review can take
+days, and the store keeps serving the old package until then), scan the package
+the store actually hands out and list it on authenticator.sh/security:
+
+1. In `site/`, run `pnpm vt:crx`. It downloads the .crx from Google's update
+   server, checks the version in its manifest, and prints the file path, its
+   SHA-256 and a ready entry for `site/src/virustotal.ts`. If it prints the old
+   version, the rollout has not reached the update server yet; try later.
+2. Upload that .crx at virustotal.com under the project's account
+   (cws@authenticator.sh) and wait for the analysis to finish.
+3. Put the entry at the top of `VIRUSTOTAL_SCANS` with the report's numbers:
+   `detections` = malicious + suspicious, `engines` = engines with a verdict.
+   The badge on /security always shows the first entry.
+4. Commit and push the site. If an engine flags the file, list the real
+   numbers anyway (the badge turns amber) and send that vendor a
+   false-positive report.
+
 ## If review rejects
 
 Most rejections are about the listing — justifications, disclosures, wording —

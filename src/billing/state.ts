@@ -520,8 +520,14 @@ export function readPolicyPayload(payload: Record<string, unknown>): Policy | nu
     },
     prices: readPrices(payload.prices),
     // Absent from a policy issued before the field existed: imports free, the owner's call.
-    // backup_icon: off unless the server says so (absent before it existed).
-    ui: { pro_in_settings: ui.pro_in_settings === true, import_partial: ui.import_partial !== false, import_free: ui.import_free !== false, backup_icon: ui.backup_icon === true },
+    // backup_icon, backup_tip: off unless the server says so (absent before they existed).
+    ui: {
+      pro_in_settings: ui.pro_in_settings === true,
+      import_partial: ui.import_partial !== false,
+      import_free: ui.import_free !== false,
+      backup_icon: ui.backup_icon === true,
+      backup_tip: ui.backup_tip === true,
+    },
     // Absent from a policy issued before banners were the server's: the backup banner 1.15.0 showed by itself.
     banners: 'banner' in payload ? readBanners(payload.banner) : [SHIPPED_BANNER],
     notices: readNotices(payload.notices),

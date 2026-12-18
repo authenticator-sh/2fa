@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { PAYWALL_TEXTS as LOCAL_PAYWALL_TEXTS } from './paywall-texts';
 import { webcrypto } from 'node:crypto';
 import type { BrowserContext, Page, Route, Worker } from '@playwright/test';
-import { addAccountByHand, cards, closeCodeTip, deleteByHand, expect, openPage, openSettings, otherSecret, settingsTab, test } from './fixtures';
+import { addAccountByHand, cards, closeCodeTip, deleteByHand, expect, openPage, openSettings, otherSecret, settingsTab, storedAccounts, test } from './fixtures';
 
 const API = 'http://127.0.0.1:3199';
 /** A banner over the accounts takes no click in its first second (ServerBanner's CLICK_GUARD_MS). */
@@ -86,6 +86,8 @@ interface MockState {
   withMonth?: boolean;
   /** The orange cloud in the header while cloud backup is off (policy ui.backup_icon). */
   backupIcon?: boolean;
+  /** With it, the bubble under that cloud (policy ui.backup_tip). */
+  backupTip?: boolean;
   /** Cloud backup copies the server holds, oldest first (one license for every install here). */
   backups?: Array<{ id: string; iid: string; kid: string; data: string; at: number }>;
   /** The license's current backup code, as the server keeps it (kid and auth); null = off. */
@@ -136,7 +138,7 @@ async function mockBilling(context: BrowserContext, state: MockState): Promise<v
               pro_life: { kind: 'life', interval: null, pass_days: null, amount: 2999, currency: 'usd', exp: 2, approx: !!state.approx },
               ...(state.withMonth ? { pro_month: { kind: 'sub', interval: 'month', pass_days: null, amount: 299, currency: 'usd', exp: 2, approx: !!state.approx } } : {}),
             },
-        ui: { pro_in_settings: false, import_partial: true, ...(state.backupIcon ? { backup_icon: true } : {}) },
+        ui: { pro_in_settings: false, import_partial: true, ...(state.backupIcon ? { backup_icon: true } : {}), ...(state.backupTip ? { backup_tip: true } : {}) },
         ...(state.banner !== undefined ? { banner: state.banner } : {}),
         ...(state.notices !== undefined ? { notices: state.notices } : {}),
         exps: [],
@@ -706,6 +708,115 @@ test('the orange cloud in the header: there while cloud backup is off and the se
   await expect(cloud).toHaveCount(0);
 });
 
+test('the bubble under the orange cloud: as the list opens, gone by itself, once a day, a few times, never again once answered', async ({ context, extensionId }) => {
+  test.setTimeout(90_000);
+  const state: MockState = { freeLimit: null, licensed: new Set(), syncs: [], backupIcon: true, backupTip: true };
+  await mockBilling(context, state);
+  const page = await openPage(context, extensionId, 'popup.html');
+  await syncNow(page);
+  await addAccountByHand(page, 'first@example.com', otherSecret(62));
+  const cloud = page.locator('button[data-sync-state="off"]');
+  const tip = page.locator('[data-ui="backup-tip"]');
+  const sent = async () => {
+    const queued = (await page.evaluate(async () => (await chrome.storage.local.get('billingEvents')).billingEvents ?? [])) as Array<{ n: string; p?: Record<string, unknown> }>;
+    const synced = state.syncs.flatMap(s => (Array.isArray(s.events) ? (s.events as Array<{ n: string; p?: Record<string, unknown> }>) : []));
+    return [...synced, ...queued].filter(e => e.n.startsWith('backup_tip_'));
+  };
+  const nextDay = () => page.evaluate(async () => {
+    const s = (await chrome.storage.local.get('backupTip')).backupTip ?? {};
+    await chrome.storage.local.set({ backupTip: { ...s, at: 0 } });
+  });
+
+  // Shown by now (right after the account, or on this opening), then gone by itself.
+  await page.reload();
+  await expect(cloud).toBeVisible();
+  if ((await page.evaluate(async () => ((await chrome.storage.local.get('backupTip')).backupTip?.n ?? 0) as number)) > 1) await nextDay();
+  await page.evaluate(() => chrome.storage.local.set({ backupTip: { n: 0, at: 0, done: false } }));
+  await page.reload();
+  await expect(tip).toBeVisible();
+  await expect(tip).toContainText('Your accounts are only in this browser.');
+  // It moves nothing: floating over the list.
+  await expect(tip).toHaveCSS('position', 'fixed');
+  await expect(tip).toHaveCount(0, { timeout: 9000 });
+  await expect.poll(async () => (await sent()).map(e => `${e.n}:${e.p?.how ?? ''}`)).toEqual(expect.arrayContaining(['backup_tip_view:', 'backup_tip_close:timeout']));
+  expect((await sent()).find(e => e.n === 'backup_tip_view')?.p).toMatchObject({ accounts: '1-2', nth: 1 });
+
+  // The same day: not again.
+  await page.reload();
+  await expect(cloud).toBeVisible();
+  await page.waitForTimeout(1500);
+  await expect(tip).toHaveCount(0);
+
+  // The next day: again, and Settings over the list takes it away.
+  await nextDay();
+  await page.reload();
+  await expect(tip).toBeVisible();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(tip).toHaveCount(0);
+  await expect.poll(async () => (await sent()).some(e => e.n === 'backup_tip_close' && e.p?.how === 'away')).toBe(true);
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+
+  // A click in its first second is meant for the list; after it, the bubble opens the backup paywall, and that is the end of it.
+  await nextDay();
+  await page.reload();
+  await expect(tip).toBeVisible();
+  await tip.getByText('Your accounts').click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.waitForTimeout(1100);
+  await tip.getByText('Your accounts').click();
+  await expect(page.getByRole('dialog', { name: 'Never lose access to your accounts.' })).toBeVisible();
+  await expect.poll(async () => (await sent()).some(e => e.n === 'backup_tip_click')).toBe(true);
+  await page.keyboard.press('Escape');
+  await nextDay();
+  await page.reload();
+  await expect(cloud).toBeVisible();
+  await page.waitForTimeout(1500);
+  await expect(tip).toHaveCount(0);
+
+  // Never more than three times in all, even a day apart; and the server can turn it off.
+  await page.evaluate(() => chrome.storage.local.set({ backupTip: { n: 3, at: 0, done: false } }));
+  await page.reload();
+  await page.waitForTimeout(1500);
+  await expect(tip).toHaveCount(0);
+  await page.evaluate(() => chrome.storage.local.set({ backupTip: { n: 0, at: 0, done: false } }));
+  state.backupTip = false;
+  await page.evaluate(() => chrome.storage.local.remove(['billingLastSync', 'billingPolicy']));
+  await syncNow(page);
+  await expect(cloud).toBeVisible();
+  await page.waitForTimeout(1500);
+  await expect(tip).toHaveCount(0);
+});
+
+test('SHOTS: the bubble under the orange cloud', async ({ context, extensionId }) => {
+  test.skip(!process.env.SHOTS, 'screenshots only');
+  const state: MockState = { freeLimit: null, licensed: new Set(), syncs: [], backupIcon: true, backupTip: true };
+  await mockBilling(context, state);
+  const page = await openPage(context, extensionId, 'popup.html');
+  await syncNow(page);
+  await addAccountByHand(page, 'first@example.com', otherSecret(63));
+  const one = (await storedAccounts(page))[0]!;
+  // Each its own key: the app folds a seed it already holds into one account.
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const seeds = Array.from({ length: 87 }, () => Array.from({ length: 16 }, () => alphabet[Math.floor(Math.random() * 32)]).join(''));
+  const setCount = (n: number) =>
+    page.evaluate(
+      ([first, keys]) =>
+        chrome.storage.local.set({
+          authenticator_accounts: (keys as string[]).map((secret, i) => ({ ...(first as object), id: `shot-${i}`, issuer: '', name: `account${i + 1}@example.com`, secret })),
+        }),
+      [one, seeds.slice(0, n)] as const,
+    );
+  for (const [lang, dark, size, many] of [['en', false, 'medium', false], ['en', true, 'medium', true], ['ru', false, 'small', true], ['de', false, 'small', true], ['ar', false, 'medium', true], ['ja', true, 'small', false]] as const) {
+    await setCount(many ? 87 : 2);
+    await page.evaluate(([l, d, z]) => chrome.storage.local.set({ language: l, darkMode: d, popupSize: z, uiStyle: 'classic', backupTip: { n: 0, at: 0, done: false } }), [lang, dark, size] as const);
+    await page.setViewportSize(size === 'small' ? { width: 320, height: 480 } : { width: 400, height: 600 });
+    await page.reload();
+    await expect(page.locator('[data-ui="backup-tip"]')).toBeVisible();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${process.env.SHOTS}/tip-${lang}-${size}-${dark ? 'dark' : 'light'}${many ? '-many' : ''}.png`, clip: { x: 0, y: 0, width: size === 'small' ? 320 : 400, height: 220 } });
+  }
+});
+
 test('the cloud backup banner over Settings counts its views, opens the backup paywall, and once closed stays closed', async ({ context, extensionId, serviceWorker }) => {
   const state: MockState = { freeLimit: null, licensed: new Set(), syncs: [] };
   await mockBilling(context, state);
@@ -1214,7 +1325,7 @@ test('SHOTS: the header with the orange cloud', async ({ context, extensionId })
   }
   // The backup paywall the cloud opens, at both popup sizes, light and dark, with a monthly plan and the rating line.
   state.withMonth = true;
-  state.social = '4.9 · 250,000+ users';
+  state.social = '4.9 · 300,000+ users';
   await page.evaluate(() => chrome.storage.local.remove(['billingLastSync', 'billingPolicy']));
   await syncNow(page);
   for (const [size, dark] of [['medium', false], ['small', false], ['medium', true], ['small', true]] as const) {
@@ -1320,7 +1431,7 @@ test('SHOTS: the paywalls', async ({ context, extensionId }) => {
   test.skip(!process.env.SHOTS, 'screenshots only');
   // Every language's words: SHOTS_PAYWALL_TEXTS names a module exporting PAYWALL_TEXTS.
   if (process.env.SHOTS_PAYWALL_TEXTS) PAYWALL_TEXTS = (await import(process.env.SHOTS_PAYWALL_TEXTS)).PAYWALL_TEXTS;
-  const state: MockState = { freeLimit: 1, licensed: new Set(), syncs: [], backupIcon: true, withMonth: true, content: paywallContentIn('en'), social: 'Trusted by 250,000+ users' };
+  const state: MockState = { freeLimit: 1, licensed: new Set(), syncs: [], backupIcon: true, withMonth: true, content: paywallContentIn('en'), social: 'Trusted by 300,000+ users' };
   await mockBilling(context, state);
   const page = await openPage(context, extensionId, 'popup.html');
   await syncNow(page);
@@ -1357,7 +1468,7 @@ test('SHOTS: the paywalls', async ({ context, extensionId }) => {
   await page.keyboard.press('Escape');
 
   // The backup's paywall from the header cloud, in languages with long words.
-  for (const [lang, social] of [['ru', 'Нам доверяют 250 000+ человек'], ['de', 'Über 250.000 Menschen vertrauen uns'], ['ja', '250,000人以上に信頼されています'], ['fr', 'Plus de 250 000 personnes nous font confiance'], ['it', 'Oltre 250.000 persone si fidano di noi'], ['pl', 'Zaufało nam ponad 250 000 osób'], ['es', 'Más de 250.000 personas confían en nosotros'], ['id', 'Dipercaya oleh 250.000+ orang']] as const) {
+  for (const [lang, social] of [['ru', 'Нам доверяют 300 000+ человек'], ['de', 'Über 300.000 Menschen vertrauen uns'], ['ja', '300,000人以上に信頼されています'], ['fr', 'Plus de 300 000 personnes nous font confiance'], ['it', 'Oltre 300.000 persone si fidano di noi'], ['pl', 'Zaufało nam ponad 300 000 osób'], ['es', 'Más de 300.000 personas confían en nosotros'], ['id', 'Dipercaya oleh 300.000+ orang']] as const) {
     if (!PAYWALL_TEXTS[lang]) continue;
     state.content = paywallContentIn(lang);
     state.social = social;

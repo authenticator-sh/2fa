@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { offerTrialOnTurnOn, trialOfferable } from '@/billing/backup-trial';
 import { openPaywall } from '@/billing/bridge';
 import { CLOUD_SYNC_STATUS_KEYS, onCloudSyncActivity, readCloudSyncStatus, type CloudSyncStatus } from '@/billing/cloud-backup';
 import { createT, type Language } from '@/utils/i18n';
 import { LapsedCloud, useTrialView } from '@/components/BackupTrialBits';
+import { BackupTip, backupTipDone } from '@/components/BackupTip';
 import { offersCloudBackup, useCloudBackupLocal, wishCloudBackupSetup, type LocalState } from '@/components/CloudBackupSettings';
 
 /** Cloud sync's state, kept current — the header's cloud and the Settings line read the same. */
@@ -94,18 +95,25 @@ export function CloudSyncIndicator({
   language,
   onOpen,
   hasAccounts,
+  accountCount = 0,
+  tipAllowed = false,
   onShown,
   expected = false,
 }: {
   language: Language;
   onOpen: () => void;
   hasAccounts: boolean;
+  /** For the bubble under the orange cloud (BackupTip), which names the count from 11 on. */
+  accountCount?: number;
+  /** The list is what is on screen — no Settings, paywall or setup over it: the bubble may show. */
+  tipAllowed?: boolean;
   /** Whether a cloud is drawn: the header gives up the theme button for it. */
   onShown?: (shown: boolean) => void;
   /** Drawn the last time the popup was open: its place is kept while the state is read. */
   expected?: boolean;
 }) {
   const t = createT(language);
+  const offButton = useRef<HTMLButtonElement>(null);
   const read = useCloudSyncStatusRead();
   const trial = useTrialView();
   const [local] = useCloudBackupLocal();
@@ -145,6 +153,8 @@ export function CloudSyncIndicator({
     if (lapsed) return <LapsedCloud language={language} view={trial} />;
     if (!local || !offShown) return placeholder;
     const turnOn = async () => {
+      // Found by itself: the bubble has nothing left to say.
+      void backupTipDone();
       // Something to buy (again, after a Checkout left unpaid), or a trial to take: as Settings' "Turn on" does.
       if (offersCloudBackup(local) || buyingNow(local) || trialHere) {
         if ((await offerTrialOnTurnOn('header')) !== null) return;
@@ -160,16 +170,22 @@ export function CloudSyncIndicator({
     };
     const label = t('cloudSync.off');
     return (
-      <button
-        type="button"
-        onClick={() => void turnOn()}
-        className="p-1.5 rounded-lg transition-colors hover:bg-gray-100 dark:hover:bg-dark-700"
-        title={label}
-        aria-label={label}
-        data-sync-state="off"
-      >
-        <OffCloudMark />
-      </button>
+      <>
+        <button
+          ref={offButton}
+          type="button"
+          onClick={() => void turnOn()}
+          className="p-1.5 rounded-lg transition-colors hover:bg-gray-100 dark:hover:bg-dark-700"
+          title={label}
+          aria-label={label}
+          data-sync-state="off"
+        >
+          <OffCloudMark />
+        </button>
+        {local.offTip && tipAllowed && hasAccounts && (
+          <BackupTip language={language} anchor={offButton} accounts={accountCount} onTurnOn={() => void turnOn()} />
+        )}
+      </>
     );
   }
 

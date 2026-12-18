@@ -65,6 +65,8 @@ export interface LocalState {
   pending: boolean;
   /** The server shows the orange cloud in the header while the backup is off (policy ui.backup_icon). */
   offIcon: boolean;
+  /** With it, a bubble under that cloud as the list opens (policy ui.backup_tip, BackupTip). */
+  offTip: boolean;
 }
 
 type Server =
@@ -93,6 +95,7 @@ export async function readCloudBackupLocal(): Promise<LocalState> {
     buyable: !!policy && policy.paywall.plans.length > 0,
     pending,
     offIcon: policy?.ui.backup_icon === true,
+    offTip: policy?.ui.backup_tip === true,
   };
 }
 

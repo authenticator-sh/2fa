@@ -1032,6 +1032,35 @@ export async function run(): Promise<void> {
     check('unlocked: it goes in', done?.added === 1 && (await storage.getAccounts()).some(a => a.id === 'acc9'));
   }
 
+  scenario('A check-in sent locked has no account count: the next one goes as soon as the vault is open, once');
+  {
+    await resetState();
+    clearBilling();
+    const vault = await import('@/utils/vault');
+    const PASSWORD = 'correct horse battery staple';
+    await storage.addAccount(account(1), USER_ADD);
+    await storage.addAccount(account(2), USER_ADD);
+    await (await storage.prepareVault(PASSWORD)).commit();
+    const install = await state.ensureInstall({ reason: 'install' });
+    const policy = await sign(policyPayload(install.id, null));
+    const realFetch = globalThis.fetch;
+    const sent: Array<number | null> = [];
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)).accounts);
+      return new Response(JSON.stringify({ policy, entitlement: null, revoke: null, ack: [], next_sync_s: 86400, server_time: Date.now() }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      await vault.lock();
+      check('locked: sent, without a count', (await sync.syncBilling()) === 'synced' && sent[sent.length - 1] === null);
+      check('still locked: not sent again', (await sync.syncBilling()) === 'fresh' && sent.length === 1);
+      await vault.unlockWithPassword(PASSWORD);
+      check('unlocked: sent again at once, with the count', (await sync.syncBilling()) === 'synced' && sent[sent.length - 1] === 2);
+      check('and then not until the next day', (await sync.syncBilling()) === 'fresh' && sent.length === 2);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
   // ─── Checkout ───────────────────────────────────────────────────────────
 
   scenario('Checkout: a changed price is never retried, and what must outlive the popup is written before the tab opens');

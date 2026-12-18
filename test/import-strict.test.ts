@@ -277,6 +277,18 @@ export async function run(): Promise<void> {
   check('plain words are "text", nothing is "empty"', qr.foreignQrKind('hello there') === 'text' && qr.foreignQrKind('  ') === 'empty');
   check('one of ours has no foreign kind', qr.qrFailureKind('otpauth://totp/a?secret=!') === undefined);
 
+  // The site a web-address QR opens is said back, on screen only.
+  check('a web QR names its site, without www', qr.qrSiteHost('https://www.example.com/login?next=/') === 'example.com');
+  check('a store link too', qr.qrSiteHost('https://play.google.com/store/apps/details?id=x') === 'play.google.com');
+  check('not one that may carry a key', qr.qrSiteHost(`https://example.com/2fa?secret=${SECRET}`) === null);
+  check('not an app link, text or one of ours', qr.qrSiteHost('tg://login?token=x') === null && qr.qrSiteHost('hello') === null && qr.qrSiteHost('otpauth://totp/a?secret=!') === null);
+  check('a non-Latin name as the browser shows it, in punycode', qr.qrSiteHost('https://пример.рф/') === 'xn--e1afmkfd.xn--p1ai');
+  check('no bare host, and no endless one', qr.qrSiteHost('http://localhost:8080/') === null && qr.qrSiteHost(`https://${'a'.repeat(70)}.com/`) === null);
+  {
+    const t = (key: string, ...args: (string | number)[]) => `${key}|${args.join(',')}`;
+    check('the message names the site for "invalid QR" only', qr.qrFailureMessage(t as never, 'https://example.com/', 'addAccount.errorInvalidQR') === 'addAccount.errorQrWebSite|\u2068example.com\u2069' && qr.qrFailureMessage(t as never, 'https://example.com/', 'addAccount.errorMicrosoftQr') === 'addAccount.errorMicrosoftQr|');
+  }
+
   // ---- 4. the scanner's upload control is a real button ------------------------
 
   scenario('The scanner\'s "Choose image" is a focusable button');

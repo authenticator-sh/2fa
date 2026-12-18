@@ -15,7 +15,7 @@
 
 import { countLocalAccounts } from '@/utils/storage';
 import { isSyncEnabled } from '@/utils/sync-preference';
-import { isVaultEnabled } from '@/utils/vault';
+import { isUnlocked, isVaultEnabled } from '@/utils/vault';
 import { detectLanguage, SUPPORTED_LANGUAGES } from '@/utils/language';
 import { getOpenMode } from '@/utils/open-mode';
 import { readUiStyle, UI_STYLE_KEY } from '@/utils/appearance';
@@ -62,6 +62,13 @@ interface LastSync {
   nextAfterMs: number;
   /** Last attempt to activate a license key that came in through Chrome sync. */
   syncedKeyTriedAt?: number;
+  /**
+   * The last check-in went out with the vault locked, so without the number
+   * of accounts. The next one is due as soon as the vault is open, not a day
+   * on: on the iPhone, locked "right away", every return syncs before Face ID
+   * and the server never learnt a count (12-17: 81 % of passcode installs at 0).
+   */
+  countless?: boolean;
 }
 
 export interface SyncRequest {
@@ -255,7 +262,10 @@ async function syncLocked(options: { force?: boolean; urgent?: boolean }): Promi
   if (last && last.at <= now && !options.urgent) {
     const since = now - last.at;
     if (options.force ? since < MIN_FORCED_INTERVAL_MS : since < (last.ok ? last.nextAfterMs : RETRY_AFTER_FAILURE_MS)) {
-      return 'fresh';
+      // Unless all it lacked was the count, and the vault is open now: once,
+      // since this one is then sent with it.
+      const countNowKnown = !options.force && last.ok && last.countless && (await safe(() => isUnlocked(), false));
+      if (!countNowKnown) return 'fresh';
     }
   }
 
@@ -295,7 +305,8 @@ async function syncLocked(options: { force?: boolean; urgent?: boolean }): Promi
     if (!(await applySyncResponse(install, response))) return failed();
     await safe(() => ackOpens(body.opens), undefined);
     const nextAfterMs = Math.min(7 * DAY, Math.max(HOUR, (response.next_sync_s || 86_400) * 1000));
-    await chrome.storage.local.set({ [BILLING_KEYS.lastSync]: { ...last, at: now, ok: true, nextAfterMs } satisfies LastSync });
+    const countless = body.accounts === null && body.vault === true;
+    await chrome.storage.local.set({ [BILLING_KEYS.lastSync]: { ...last, at: now, ok: true, nextAfterMs, countless } satisfies LastSync });
     await maybeActivateSyncedKey(install);
     await reassertSyncedFacts();
   } catch (error) {

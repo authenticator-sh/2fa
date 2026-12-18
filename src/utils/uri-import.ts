@@ -269,6 +269,53 @@ export interface URIImportOutcome {
   message: string;
   /** Absent when nothing was written — nothing to refresh. */
   added?: number;
+  /** On an error: what kind of thing was pasted, for the report. Never any of the text itself. */
+  failKind?: LinksFailKind;
+}
+
+/**
+ * What a paste that added nothing was, as a kind for the add_fail report.
+ *
+ * "links_error" reached 136 people in 1.16.7's first five days and 43 % of
+ * them added an account later, with nothing saying what they had pasted. The
+ * answer differs by kind: links we refuse want a parser fix, a bare key wants
+ * the key field, a web address or a 6-digit code wants a sentence. Only the
+ * kind is sent, never the text or any part of it.
+ *
+ *   otpauth_bad / migration_bad — links of ours that did not read
+ *   hotp / unsupported          — read, and refused by type
+ *   key     — no link, but the whole paste is a usable secret key
+ *   code    — 4–8 digits alone: a one-time code
+ *   web     — a web address and no otpauth link
+ *   json    — starts like JSON (an export of another app)
+ *   text    — anything else
+ *   locked / save_failed        — the links were fine, the write was not
+ */
+export type LinksFailKind =
+  | 'otpauth_bad'
+  | 'migration_bad'
+  | 'hotp'
+  | 'unsupported'
+  | 'key'
+  | 'code'
+  | 'web'
+  | 'json'
+  | 'text'
+  | 'locked'
+  | 'save_failed';
+
+export function linksFailKind(text: string, plan: Pick<URIImportPlan, 'unreadable' | 'hotp' | 'unsupported'>): LinksFailKind {
+  const value = String(text ?? '').trim();
+  if (/otpauth(-migration)?:\/\//i.test(value)) {
+    if (plan.unreadable.length === 0 && plan.hotp.length > 0 && plan.unsupported.length === 0) return 'hotp';
+    if (plan.unreadable.length === 0 && plan.unsupported.length > 0) return 'unsupported';
+    return /otpauth-migration:\/\//i.test(value) ? 'migration_bad' : 'otpauth_bad';
+  }
+  if (/^\d{4,8}$/.test(value.replace(/\s+/g, ''))) return 'code';
+  if (validateSecret(value)) return 'key';
+  if (/https?:\/\//i.test(value)) return 'web';
+  if (/^[[{]/.test(value)) return 'json';
+  return 'text';
 }
 
 /**
@@ -321,7 +368,7 @@ export async function importURIList(text: string, language: Language, origin: Ad
   }
 
   if (accounts.length === 0) {
-    return { kind: 'error', message: [t('import.uriNothing'), ...notes].join(' ') };
+    return { kind: 'error', message: [t('import.uriNothing'), ...notes].join(' '), failKind: linksFailKind(text, plan) };
   }
 
   try {
@@ -337,9 +384,9 @@ export async function importURIList(text: string, language: Language, origin: Ad
     // The paywall, not a message: billing/add.ts catches it above this call.
     if (error instanceof AccountLimitError) throw error;
     if (error instanceof VaultLockedError) {
-      return { kind: 'error', message: t('scan.lockedTitle') };
+      return { kind: 'error', message: t('scan.lockedTitle'), failKind: 'locked' };
     }
     console.error('Failed to add accounts from a list of links:', error);
-    return { kind: 'error', message: t('import.failed') };
+    return { kind: 'error', message: t('import.failed'), failKind: 'save_failed' };
   }
 }
